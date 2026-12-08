@@ -38,6 +38,7 @@ async function fetchList(): Promise<ThemeList | null> {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
+  const [loaded, setLoaded] = useState(false);
   const [choice, setChoiceState] = useState<string>(readChoice);
   const [list, setList] = useState<ThemeList>(EMPTY);
   const [dark, setDark] = useState<boolean>(prefersDark);
@@ -60,7 +61,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const reload = useCallback(async () => {
     const next = await fetchList();
-    if (next && alive.current) setList(next);
+    if (next && alive.current) {
+      setList(next);
+      setLoaded(true);
+    }
     return next;
   }, []);
 
@@ -68,7 +72,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     void reload();
   }, [reload]);
 
-  const active = useMemo(() => resolveTheme(choice, list.themes, dark), [choice, list.themes, dark]);
+  const active = useMemo(
+    () => resolveTheme(choice, loaded ? list.themes : null, dark),
+    [choice, loaded, list.themes, dark],
+  );
+
+  // The chosen theme is gone from disk: say so in the settings too, not only in the colours.
+  useEffect(() => {
+    if (!loaded || choice === "system") return;
+    if ([...BUILTIN_THEMES, ...list.themes].some((t) => t.id === choice)) return;
+    setChoiceState("system");
+    writeChoice("system");
+  }, [loaded, list.themes, choice]);
 
   useEffect(() => {
     applyTheme(active);
@@ -96,10 +111,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const install = useCallback(
     async (path: string) => {
       const def = await invoke<ThemeDef>("install_theme", { filePath: path });
-      const next = await reload();
-      if (!next) {
-        setList((l) => ({ ...l, themes: [...l.themes.filter((t) => t.id !== def.id), def] }));
-      }
+      await reload();
+      setList((l) => (l.themes.some((t) => t.id === def.id) ? l : { ...l, themes: [...l.themes, def] }));
       setChoice(def.id);
       return def;
     },

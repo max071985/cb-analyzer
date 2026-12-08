@@ -122,12 +122,15 @@ export function writeCachedTheme(def: ThemeDef): void {
   }
 }
 
-/** Resolve a choice against known themes; unknown ids fall back to the cache, then to system. */
-export function resolveTheme(choice: string, installed: ThemeDef[], dark: boolean): ThemeDef {
+/**
+ * Resolve a choice against known themes, else system. `installed` is null until the list has
+ * loaded; only then may the cached copy stand in, or a theme deleted from disk would live forever.
+ */
+export function resolveTheme(choice: string, installed: ThemeDef[] | null, dark: boolean): ThemeDef {
   if (choice === "system") return systemTheme(dark);
-  const found = BUILTIN_THEMES.find((t) => t.id === choice) ?? installed.find((t) => t.id === choice);
+  const found = BUILTIN_THEMES.find((t) => t.id === choice) ?? installed?.find((t) => t.id === choice);
   if (found) return found;
-  const cached = readCachedTheme();
+  const cached = installed === null ? readCachedTheme() : null;
   if (cached && cached.id === choice) return cached;
   return systemTheme(dark);
 }
@@ -135,7 +138,7 @@ export function resolveTheme(choice: string, installed: ThemeDef[], dark: boolea
 /** Call once before React renders so the first paint already has the right colours. */
 export function applyStoredTheme(): void {
   try {
-    applyTheme(resolveTheme(readChoice(), [], prefersDark()));
+    applyTheme(resolveTheme(readChoice(), null, prefersDark()));
   } catch {
     applyTheme(systemTheme(true));
   }

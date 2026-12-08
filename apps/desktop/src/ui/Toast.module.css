@@ -1,7 +1,7 @@
 .host {
   position: fixed;
-  /* bottom left: the right side holds the next-step buttons */
-  inset: auto auto var(--s4) var(--s4);
+  /* left, above the layer switcher: the right side holds the next-step buttons */
+  inset: auto auto calc(var(--s4) + 56px) var(--s4);
   margin: 0;
   padding: 0;
   border: 0;
