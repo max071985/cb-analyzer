@@ -330,7 +330,7 @@ export class SessionStore {
     }
     this.enqueue(id, side, "reference", async () => {
       // An earlier file in the queue may have become the reference: never overwrite it.
-      if (hasReference(this.state.boards.find((b) => b.profile.id === id), side)) return inspect();
+      if (hasReference(this.state.boards.find((b) => b.profile.id === id), side)) return this.enqueue(id, side, "inspect", inspect);
       const g = await api.uploadGoldenFromPath(id, side, path);
       this.dropResult(id, side);
       this.set((s) => ({ boards: s.boards.map((b) => (b.profile.id === id ? g.record : b)) }));
