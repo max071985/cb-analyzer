@@ -1,0 +1,57 @@
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  height: 34px;
+  padding: 0 var(--s4);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font: 500 var(--fs-md) / 1 var(--font);
+  white-space: nowrap;
+  user-select: none;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
+}
+.sm {
+  height: 28px;
+  padding: 0 var(--s3);
+  gap: 6px;
+  font-size: var(--fs-sm);
+  border-radius: var(--radius-sm);
+}
+.btn:disabled { opacity: .45; cursor: default; }
+
+.secondary { background: var(--raised); color: var(--text); border-color: var(--ctl-border); }
+.secondary:hover:not(:disabled) { background: var(--hover); }
+.secondary:active:not(:disabled) { background: var(--press); }
+
+.primary { background: var(--accent); color: var(--on-accent); }
+.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent), var(--on-accent) 14%); }
+.primary:active:not(:disabled) { background: color-mix(in srgb, var(--accent), var(--on-accent) 26%); }
+
+.ghost { background: transparent; color: var(--text); }
+.ghost:hover:not(:disabled) { background: var(--raised); }
+.ghost:active:not(:disabled) { background: var(--hover); }
+
+.danger { background: var(--raised); color: var(--hot); border-color: var(--ctl-border); }
+.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--raised), var(--hot) 16%); }
+.danger:active:not(:disabled) { background: color-mix(in srgb, var(--raised), var(--hot) 26%); }
+
+.iconBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.iconSm { width: 28px; height: 28px; border-radius: var(--radius-sm); }
+.iconBtn:hover:not(:disabled) { background: var(--raised); color: var(--text); }
+.iconBtn:active:not(:disabled) { background: var(--hover); }
+.iconBtn:disabled { opacity: .45; cursor: default; }
+.iconBtn.active { background: var(--raised); color: var(--text); border-color: var(--ctl-border); }

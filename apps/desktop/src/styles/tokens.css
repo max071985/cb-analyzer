@@ -1,0 +1,63 @@
+/* Defaults (graphite). Themes override the colour variables inline on :root. */
+:root {
+  --bg: #131415;
+  --text: #eceeee;
+  --accent: #eceeee;
+  --on-accent: #131415;
+  --hot: #ff6a52;
+  --cold: #5fa8ff;
+  --ok: #4cc38a;
+  --warn: #e5b454;
+  --stage: #0c0d0d;
+
+  /* Derived from bg and text unless the theme sets them */
+  --surface: color-mix(in srgb, var(--bg), var(--text) 4%);
+  --raised: color-mix(in srgb, var(--bg), var(--text) 10%);
+  --line: color-mix(in srgb, var(--bg), var(--text) 16%);
+  --muted: color-mix(in srgb, var(--bg), var(--text) 64%);
+
+  --radius: 8px;
+  --radius-sm: calc(var(--radius) * .6);
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+
+  --font: "IBM Plex Sans Variable", system-ui, "Segoe UI", sans-serif;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 17px;
+  --fs-xl: 24px;
+  --fs-2xl: 36px;
+
+  --dur: 160ms;
+  --ease: cubic-bezier(.2, 0, 0, 1);
+
+  /* Drawn over photos, independent of theme */
+  --photo-ink: #fff;
+  --photo-shade: rgb(0 0 0 / .65);
+
+  /* Hover and press steps of the raised fill */
+  --hover: color-mix(in srgb, var(--raised), var(--text) 7%);
+  --press: color-mix(in srgb, var(--raised), var(--text) 14%);
+  --seg-pill: color-mix(in srgb, var(--raised), var(--text) 14%);
+
+  /* Control outline: none normally, a real line in high-contrast themes */
+  --ctl-border: transparent;
+
+  --shadow-float: 0 8px 28px rgb(0 0 0 / .3), 0 1px 3px rgb(0 0 0 / .2);
+}
+
+:root[data-appearance="light"] {
+  --seg-pill: var(--surface);
+  --shadow-float: 0 8px 28px rgb(0 0 0 / .14), 0 1px 3px rgb(0 0 0 / .1);
+}
+
+:root[data-bordered] {
+  --ctl-border: var(--line);
+}
