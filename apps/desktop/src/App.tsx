@@ -1,160 +1,168 @@
-import { useEffect, useState } from "react";
-import { api } from "./api";
-import { InspectionView } from "./components/InspectionView";
-import { LiveCoachView } from "./components/LiveCoachView";
-import { ProfileEditorModal } from "./components/ProfileEditorModal";
-import { ProfileSidebar } from "./components/ProfileSidebar";
-import { useI18n } from "./i18n";
-import type { AlignmentMode, BoardSide, ProfileRecord } from "./types";
-
-type AppTab = "inspect" | "live";
+import { useEffect, useRef, useState } from "react";
+import { hasReference } from "./state/session";
+import { SessionProvider, useSessionState, useStore } from "./state/SessionProvider";
+import { strings } from "./state/strings";
+import { Button, IconButton, Icon, Segmented } from "./ui";
+import { useStrings } from "./useStrings";
+import type { BoardSide } from "./types";
+import { BoardEditor } from "./views/boards/BoardEditor";
+import { BoardPicker } from "./views/boards/BoardPicker";
+import { DropOverlay } from "./views/inspect/DropOverlay";
+import { InspectScreen } from "./views/inspect/InspectScreen";
+import { LiveView } from "./views/live/LiveView";
+import { SettingsDialog } from "./views/settings/SettingsDialog";
+import styles from "./App.module.css";
 
 export function App() {
-  const { locale, setLocale, t } = useI18n();
-  const [profiles, setProfiles] = useState<ProfileRecord[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [side, setSide] = useState<BoardSide>("front");
-  const [mode, setMode] = useState<AlignmentMode>("handheld");
-  const [activeTab, setActiveTab] = useState<AppTab>("inspect");
-  const [editorState, setEditorState] = useState<{ open: boolean; isNew: boolean }>({
-    open: false,
-    isNew: false,
-  });
-  const [banner, setBanner] = useState<string>("");
+  return (
+    <SessionProvider>
+      <Shell />
+    </SessionProvider>
+  );
+}
 
-  const refreshProfiles = async (preferId?: string) => {
-    const list = await api.listProfiles();
-    setProfiles(list);
-    if (preferId && list.some((p) => p.profile.id === preferId)) {
-      setSelectedId(preferId);
-    } else if (!selectedId && list.length > 0) {
-      setSelectedId(list[0].profile.id);
-      setMode(list[0].profile.alignment_mode);
-    }
+function Shell() {
+  const store = useStore();
+  const st = useSessionState();
+  const s = useStrings(strings);
+  const [editor, setEditor] = useState<{ id: string | null } | null>(null);
+  const [settings, setSettings] = useState(false);
+
+  const rec = st.boards.find((b) => b.profile.id === st.boardId) ?? null;
+  const aimAvailable = hasReference(rec, st.side);
+  const live = st.live && aimAvailable && !!rec;
+
+  // Ctrl+, opens settings (one listener, latest state through the ref)
+  const latest = useRef<(e: KeyboardEvent) => void>(() => {});
+  latest.current = (e) => {
+    if (e.code !== "Comma" || !(e.ctrlKey || e.metaKey) || e.altKey || e.defaultPrevented) return;
+    if (document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    setSettings(true);
   };
-
   useEffect(() => {
-    refreshProfiles().catch((e) => setBanner(`${t.initError} ${String(e)}`));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const f = (e: KeyboardEvent) => latest.current(e);
+    window.addEventListener("keydown", f);
+    return () => window.removeEventListener("keydown", f);
   }, []);
 
-  const selected = profiles.find((p) => p.profile.id === selectedId) ?? null;
-
-  const handleSelect = (id: string) => {
-    setSelectedId(id);
-    const rec = profiles.find((p) => p.profile.id === id);
-    if (rec) setMode(rec.profile.alignment_mode);
-  };
-
-  const handleExport = async () => {
-    if (!selected) return;
-    const path = await api.pickSaveBundle(selected.profile.id, t.dialogExportTitle);
-    if (!path) return;
-    await api.exportProfileBundle(selected.profile.id, path);
-    setBanner(`${t.exportedBundle} ${path}`);
-  };
-
-  const handleImport = async () => {
-    const path = await api.pickOpenBundle(t.dialogImportTitle);
-    if (!path) return;
-    const rec = await api.importProfileBundle(path);
-    await refreshProfiles(rec.profile.id);
-    setBanner(`${t.importedProfile} ${rec.profile.name}`);
-  };
-
   return (
-    <div className="app-shell">
-      <ProfileSidebar
-        profiles={profiles}
-        selectedId={selectedId}
-        onSelect={handleSelect}
-        onNewProfile={() => setEditorState({ open: true, isNew: true })}
-        onEditSelected={() => setEditorState({ open: true, isNew: false })}
-        onExportBundle={handleExport}
-        onImportBundle={handleImport}
-      />
+    <div className={styles.app}>
+      <header className={styles.top}>
+        <BoardPicker
+          boards={st.boards}
+          current={rec}
+          onSelect={store.selectBoard}
+          onNew={() => setEditor({ id: null })}
+          onEdit={(id) => setEditor({ id })}
+          onImport={() => void store.importBoard()}
+          onExport={(id) => void store.exportBoard(id)}
+        />
+        {rec && (
+          <Segmented<BoardSide>
+            label={s.side}
+            value={st.side}
+            onChange={store.setSide}
+            options={[
+              { value: "front", label: s.front },
+              { value: "back", label: s.back },
+            ]}
+          />
+        )}
+        <span className={styles.spacer} />
+        <Chips />
+        {rec && aimAvailable && (
+          <Button
+            variant="ghost"
+            icon="target"
+            className={styles.aim}
+            aria-pressed={live}
+            title={live ? s.aimExit : s.aimTitle}
+            onClick={() => store.setLive(!live)}
+          >
+            {s.aim}
+          </Button>
+        )}
+        <IconButton icon="gear" label={s.settings} onClick={() => setSettings(true)} />
+      </header>
 
-      <main className="main-area">
-        <header className="topbar">
-          <div>
-            <b style={{ fontSize: 15 }}>
-              {selected ? `${selected.profile.name} (${selected.profile.revision})` : t.noProfileSelected}
-            </b>
-          </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <button
-              className={`btn ${activeTab === "inspect" ? "btn-active" : ""}`}
-              onClick={() => setActiveTab("inspect")}
-            >
-              {t.tabInspect}
-            </button>
-            <button
-              className={`btn ${activeTab === "live" ? "btn-active" : ""}`}
-              onClick={() => setActiveTab("live")}
-            >
-              {t.tabLive}
-            </button>
-            <div style={{ display: "inline-flex", border: "1px solid var(--border)", borderRadius: 6, overflow: "hidden", marginLeft: 8 }}>
-              <button
-                className={`btn ${locale === "en" ? "btn-active" : ""}`}
-                style={{ border: "none", borderRadius: 0 }}
-                onClick={() => setLocale("en")}
-              >
-                EN
-              </button>
-              <button
-                className={`btn ${locale === "ru" ? "btn-active" : ""}`}
-                style={{ border: "none", borderRadius: 0 }}
-                onClick={() => setLocale("ru")}
-              >
-                RU
-              </button>
-            </div>
-          </div>
-        </header>
-
-        <div className="workspace">
-          {banner && <div className="banner-info">{banner}</div>}
-
-          {!selected ? (
-            <div className="card" style={{ padding: 28, textAlign: "center", color: "var(--muted)" }}>
-              {t.emptyWorkspace}
-            </div>
-          ) : activeTab === "inspect" ? (
-            <InspectionView
-              record={selected}
-              side={side}
-              mode={mode}
-              onSideChange={setSide}
-              onModeChange={setMode}
-            />
-          ) : (
-            <LiveCoachView
-              record={selected}
-              side={side}
-              mode={mode}
-              onModeChange={setMode}
-            />
-          )}
-        </div>
+      <main className={styles.main}>
+        {live && rec ? (
+          <LiveView record={rec} side={st.side} mode={st.mode} onModeChange={store.setMode} onExit={() => store.setLive(false)} />
+        ) : (
+          <InspectScreen onNewBoard={() => setEditor({ id: null })} />
+        )}
       </main>
 
-      {editorState.open && (
-        <ProfileEditorModal
-          record={editorState.isNew ? null : selected}
-          isNew={editorState.isNew}
-          onClose={() => setEditorState({ open: false, isNew: false })}
-          onSaved={async (rec) => {
-            await refreshProfiles(rec.profile.id);
+      {editor && (
+        <BoardEditor
+          record={editor.id ? (st.boards.find((b) => b.profile.id === editor.id) ?? null) : null}
+          initialSide={st.side}
+          onClose={() => setEditor(null)}
+          onSaved={(r) => {
+            store.boardSaved(r);
+            setEditor((e) => (e && e.id === null ? { id: r.profile.id } : e));
           }}
-          onDeleted={async () => {
-            setEditorState({ open: false, isNew: false });
-            setSelectedId(null);
-            await refreshProfiles();
+          onReferenceChanged={store.referenceChanged}
+          onDeleted={(id) => {
+            store.boardDeleted(id);
+            setEditor(null);
           }}
         />
       )}
+      {settings && <SettingsDialog onClose={() => setSettings(false)} />}
+      <DropOverlay st={st} />
     </div>
   );
 }
+
+function folderName(p: string) {
+  const parts = p.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? p;
+}
+
+function Chips() {
+  const store = useStore();
+  const st = useSessionState();
+  const s = useStrings(strings);
+  const [now, setNow] = useState(() => Date.now());
+
+  // Deadline based: the clock only decides when to look, never what the time is.
+  const warm = st.warm;
+  useEffect(() => {
+    if (!warm) return;
+    const tick = () => {
+      setNow(Date.now());
+      store.checkWarm();
+    };
+    tick();
+    const t = setInterval(tick, 250);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [warm, store]);
+
+  const left = warm ? Math.max(0, Math.ceil((warm.deadline - now) / 1000)) : 0;
+  const clock = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+
+  return (
+    <>
+      {st.watchDir && (
+        <button type="button" className={styles.chip} title={`${s.watchingTitle}\n${st.watchDir}`} onClick={() => void store.stopWatch()} data-testid="chip-watch">
+          <span className={styles.chipText}>{s.watching(folderName(st.watchDir))}</span>
+          <Icon name="close" size={14} />
+        </button>
+      )}
+      {warm && (
+        <button type="button" className={styles.chip} title={s.warmUpTitle} onClick={store.cancelWarm} data-testid="chip-warm">
+          <span className={styles.chipText}>{s.warmUp(clock)}</span>
+          <Icon name="close" size={14} />
+        </button>
+      )}
+    </>
+  );
+}
+
 export default App;

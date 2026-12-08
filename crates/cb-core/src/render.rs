@@ -76,13 +76,13 @@ pub fn render_delta_image(
     img
 }
 
-/// Overlays anomaly heatmap, board ROI, bounding boxes, and labels onto the clean aligned RGB.
-pub fn render_overlay_rgb(
+/// Alpha-blends significant envelope deltas (hot/cold) onto the clean aligned RGB.
+/// No ROI border, boxes or labels are drawn: the UI draws its own interactive markers.
+pub fn render_heat_blend_rgb(
     base_rgb: &RgbImage,
     report: &AnalysisReport,
     w: usize,
     h: usize,
-    profile: &BoardProfile,
 ) -> RgbImage {
     let mut out = base_rgb.clone();
     let out_w = out.width();
@@ -120,6 +120,23 @@ pub fn render_overlay_rgb(
             }
         }
     }
+    out
+}
+
+/// Heat blend plus board ROI border, anomaly bounding boxes and labels (used by the CLI and
+/// the exported HTML report).
+pub fn render_overlay_rgb(
+    base_rgb: &RgbImage,
+    report: &AnalysisReport,
+    w: usize,
+    h: usize,
+    profile: &BoardProfile,
+) -> RgbImage {
+    let mut out = render_heat_blend_rgb(base_rgb, report, w, h);
+    let out_w = out.width();
+    let out_h = out.height();
+    let sx_scale = out_w as f32 / w as f32;
+    let sy_scale = out_h as f32 / h as f32;
 
     // Draw board ROI border (subtle green)
     let rx0 = (profile.board_roi.x * out_w as f32) as i32;

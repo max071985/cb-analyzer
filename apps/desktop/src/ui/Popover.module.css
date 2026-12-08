@@ -1,0 +1,39 @@
+.panel {
+  position: fixed;
+  z-index: 50;
+  min-width: 200px;
+  max-width: min(420px, calc(100vw - 16px));
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-float);
+  animation: pop var(--dur) var(--ease);
+}
+.measuring { opacity: 0; animation: none; left: 0; top: 0; }
+@keyframes pop { from { opacity: 0; } to { opacity: 1; } }
+
+.menu { display: flex; flex-direction: column; padding: var(--s1); gap: 1px; }
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 32px;
+  padding: 0 var(--s3) 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: 400 var(--fs-md) / 1.2 var(--font);
+  text-align: left;
+  transition: background-color var(--dur) var(--ease);
+}
+.item:hover:not(:disabled), .item:focus-visible { background: var(--raised); }
+.item:focus-visible { outline-offset: -2px; }
+.item:disabled { opacity: .45; cursor: default; }
+.icon { display: inline-grid; place-items: center; width: 16px; color: var(--muted); }
+.text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shortcut { color: var(--muted); font-size: var(--fs-xs); }
+.danger, .danger .icon { color: var(--hot); }

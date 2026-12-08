@@ -1,0 +1,4 @@
+.screen { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.stageCol { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
+.panelCol { display: flex; min-height: 0; }
+.panelCol[inert] { opacity: 0.55; }

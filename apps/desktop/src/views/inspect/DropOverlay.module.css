@@ -1,0 +1,20 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  padding: var(--s3);
+  background: color-mix(in srgb, var(--bg) 95%, transparent);
+  pointer-events: none;
+  animation: in var(--dur) var(--ease);
+}
+.target {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent);
+  border-radius: calc(var(--radius) + 4px);
+  text-align: center;
+  padding: var(--s6);
+}
+.target p { font-size: var(--fs-xl); font-weight: 600; letter-spacing: -0.01em; max-width: 24ch; text-wrap: balance; }
+@keyframes in { from { opacity: 0; } to { opacity: 1; } }

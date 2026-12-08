@@ -1,0 +1,212 @@
+import { useEffect, useRef, useState } from "react";
+import { hasReference, otherSide, resultKey } from "../../state/session";
+import { useSessionState, useStore } from "../../state/SessionProvider";
+import type { InspectionPayload } from "../../types";
+import { ManualAlign } from "./ManualAlign";
+import { Panel } from "./Panel";
+import { LAYERS, ResultViewer, type Layer } from "./ResultViewer";
+import { Busy, BusyChip, ErrorState, NoBoards, NeedReference, Ready } from "./StageStates";
+import styles from "./InspectScreen.module.css";
+
+const serials = new WeakMap<object, number>();
+let nextSerial = 1;
+/** Identity of one inspection payload, so selection and zoom never outlive their result. */
+const serial = (p: InspectionPayload) => {
+  let n = serials.get(p);
+  if (!n) serials.set(p, (n = nextSerial++));
+  return n;
+};
+
+export interface InspectScreenProps {
+  onNewBoard: () => void;
+}
+
+export function InspectScreen({ onNewBoard }: InspectScreenProps) {
+  const store = useStore();
+  const st = useSessionState();
+  const rec = st.boards.find((b) => b.profile.id === st.boardId) ?? null;
+  const side = st.side;
+  const id = rec?.profile.id ?? "";
+  const key = resultKey(id, side);
+  const payload = rec ? st.results[key] : undefined;
+  const pending = st.pending[key];
+  const error = st.errors[key];
+  const rid = payload ? `${key}#${serial(payload)}` : "";
+
+  const [layer, setLayer] = useState<Layer>("heat");
+  const [sel, setSel] = useState<{ rid: string; id: number } | null>(null);
+  const [hoverId, setHoverId] = useState<number | null>(null);
+  const [aligning, setAligning] = useState<string | null>(null);
+  const [want, setWant] = useState<{ key: string; id: number } | null>(null);
+
+  // finding to open on arrival after "Also on the back: no. 2"
+  useEffect(() => {
+    if (want && want.key === key && payload) {
+      setSel({ rid, id: want.id });
+      setWant(null);
+    }
+  }, [want, key, payload, rid]);
+
+  const selectedId = sel && sel.rid === rid ? sel.id : null;
+  const select = (n: number | null) => setSel(n === null ? null : { rid, id: n });
+
+  // ---- shortcuts: one listener, always the latest closure -----------------------------------
+  const latest = useRef<(e: KeyboardEvent) => void>(() => {});
+  latest.current = (e) => {
+    if (e.defaultPrevented) return;
+    const t = e.target;
+    if (t instanceof Element && (t.closest("input, textarea, select, [contenteditable='true']") || (t as HTMLElement).isContentEditable)) return;
+    if (document.querySelector("dialog[open], [role=menu], [aria-haspopup][aria-expanded='true']")) return;
+    if (!rec || e.altKey) return;
+    if (e.ctrlKey || e.metaKey) {
+      if (e.code === "KeyE" && payload && !pending) {
+        e.preventDefault();
+        void store.exportReport();
+      }
+      return;
+    }
+    const ready = !!payload && !pending && !error;
+    const digit = /^(?:Digit|Numpad)([1-5])$/.exec(e.code);
+    if (e.code === "KeyO") {
+      e.preventDefault();
+      void store.chooseCapture();
+    } else if (e.code === "KeyF") {
+      e.preventDefault();
+      store.flipSide();
+    } else if (digit && ready) {
+      setLayer(LAYERS[Number(digit[1]) - 1]);
+    } else if ((e.code === "ArrowDown" || e.code === "ArrowUp") && ready && payload!.report.anomalies.length) {
+      const list = payload!.report.anomalies;
+      const i = list.findIndex((a) => a.id === selectedId);
+      const dir = e.code === "ArrowDown" ? 1 : -1;
+      const next = i < 0 ? (dir === 1 ? 0 : list.length - 1) : (i + dir + list.length) % list.length;
+      e.preventDefault();
+      select(list[next].id);
+    } else if (e.code === "Escape" && selectedId !== null) {
+      e.preventDefault();
+      select(null);
+    }
+  };
+  useEffect(() => {
+    const f = (e: KeyboardEvent) => latest.current(e);
+    window.addEventListener("keydown", f);
+    return () => window.removeEventListener("keydown", f);
+  }, []);
+
+  // ---- which state ---------------------------------------------------------------------------
+  if (!st.loaded) return <div className={styles.screen} />;
+  if (!rec) return <div className={styles.screen}><NoBoards onNew={onNewBoard} onImport={() => void store.importBoard()} /></div>;
+
+  const choose = () => void store.chooseCapture();
+  const warming = !!st.warm;
+  const watching = !!st.watchDir;
+
+  if (error && !pending) {
+    return (
+      <div className={styles.screen}>
+        <ErrorState
+          kind={error.kind}
+          message={error.message}
+          onChoose={choose}
+          onBack={payload ? () => store.dismissError(id, side) : undefined}
+        />
+      </div>
+    );
+  }
+  if (!hasReference(rec, side) && !pending) {
+    return (
+      <div className={styles.screen}>
+        <NeedReference side={side} onChoose={choose} />
+      </div>
+    );
+  }
+  if (!payload) {
+    if (pending) {
+      return (
+        <div className={styles.screen}>
+          <Busy kind={pending.kind} />
+        </div>
+      );
+    }
+    return (
+      <div className={styles.screen}>
+        <Ready
+          side={side}
+          mode={st.mode}
+          soakSeconds={rec.profile.soak_time_s}
+          watching={watching}
+          warming={warming}
+          onChoose={choose}
+          onWatch={() => void store.chooseWatch()}
+          onWarm={store.startWarm}
+          onMode={store.setMode}
+        />
+      </div>
+    );
+  }
+
+  const other = otherSide(side);
+  const otherKey = resultKey(id, other);
+  const canJumpOther = hasReference(rec, other) && !st.results[otherKey];
+
+  return (
+    <div className={styles.screen} data-testid="state-result" data-rid={rid}>
+      <div className={styles.stageCol}>
+        <ResultViewer
+          key={rid}
+          payload={payload}
+          zones={rec.profile.functional_zones}
+          side={side}
+          layer={layer}
+          onLayerChange={setLayer}
+          selectedId={selectedId}
+          hoverId={hoverId}
+          onSelect={select}
+          onHover={setHoverId}
+          dim={!!pending}
+        />
+        {pending && <BusyChip kind={pending.kind} />}
+      </div>
+      <div className={styles.panelCol} inert={!!pending}>
+        <Panel
+          payload={payload}
+          side={side}
+          through={st.through[id] ?? []}
+          history={st.history[id] ?? []}
+          selectedId={selectedId}
+          onSelect={select}
+          hoverId={hoverId}
+          onHover={setHoverId}
+          onJump={(sd, fid) => {
+            setWant({ key: resultKey(id, sd), id: fid });
+            store.setSide(sd);
+          }}
+          soakSeconds={rec.profile.soak_time_s}
+          mode={st.mode}
+          warming={warming}
+          watching={watching}
+          otherSide={canJumpOther ? { side: other, pending: !!st.pending[otherKey] } : null}
+          onNext={choose}
+          onAlign={() => setAligning(rid)}
+          onExport={() => void store.exportReport()}
+          onWatch={() => void store.chooseWatch()}
+          onWarm={store.startWarm}
+          onMode={store.setMode}
+          onInspectOther={() => store.setSide(other)}
+        />
+      </div>
+
+      {aligning === rid && (
+        <ManualAlign
+          captureUrl={payload.uut_fov_rgb_url}
+          referenceUrl={payload.golden_fov_rgb_url}
+          onClose={() => setAligning(null)}
+          onApply={(u, g) => {
+            setAligning(null);
+            store.runManual(u, g);
+          }}
+        />
+      )}
+    </div>
+  );
+}

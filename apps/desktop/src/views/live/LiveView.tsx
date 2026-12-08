@@ -1,0 +1,476 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../../api";
+import { formatGuidance, useI18n, type Locale } from "../../i18n";
+import type { AlignmentMode, BoardSide, LiveAlignmentScore, ProfileRecord } from "../../types";
+import { Button, Field, Icon, Segmented, Select, Slider, Spinner, Switch } from "../../ui";
+import { cx } from "../../ui/cx";
+import { useStrings } from "../../useStrings";
+import styles from "./LiveView.module.css";
+import { strings } from "./strings";
+
+export interface LiveViewProps {
+  record: ProfileRecord;
+  side: BoardSide;
+  mode: AlignmentMode;
+  onModeChange(m: AlignmentMode): void;
+  onExit(): void;
+}
+
+type Strings = (typeof strings)["en"];
+type ErrKind = "none" | "denied" | "busy" | "lost" | "other";
+type Cam = { state: "off" } | { state: "starting" } | { state: "live" } | { state: "error"; kind: ErrKind };
+
+const FRAME_W = 640;
+const FRAME_H = 480;
+const LOOP_MS = 450;
+const ERROR_STREAK = 5;
+const MINUS = "−";
+
+const PREF_CAMERA = "cb-live-camera";
+const PREF_OUTLINE = "cb-live-outline";
+const PREF_SOUND = "cb-live-sound";
+
+function readPref(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function writePref(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // storage unavailable
+  }
+}
+
+function classify(e: unknown): ErrKind {
+  const name = e && typeof e === "object" && "name" in e ? String((e as { name: unknown }).name) : "";
+  if (name === "NotFoundError" || name === "OverconstrainedError" || name === "DevicesNotFoundError") return "none";
+  if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") return "denied";
+  if (name === "NotReadableError" || name === "AbortError" || name === "TrackStartError") return "busy";
+  return "other";
+}
+
+const fmt = (n: number, digits: number) => n.toFixed(digits).replace("-", MINUS);
+
+/** The short, readable-from-a-metre version of one backend guidance line. */
+function headline(line: string, s: Strings, locale: Locale): string {
+  if (/^Move closer/.test(line)) return s.closer;
+  if (/^Move farther/.test(line)) return s.farther;
+  if (line === "Shift board/camera left") return s.left;
+  if (line === "Shift board/camera right") return s.right;
+  if (line === "Shift board/camera up") return s.up;
+  if (line === "Shift board/camera down") return s.down;
+  const rot = line.match(/^Rotate board by (-?[\d.]+)/);
+  if (rot) {
+    const deg = fmt(Number(rot[1]), 1);
+    return s.rotate(locale === "ru" ? deg.replace(".", ",") : deg);
+  }
+  if (/^Align board inside frame|^Low feature lock/.test(line)) return s.fit;
+  if (/^Hold steady|^High reprojection/.test(line)) return s.steady;
+  return formatGuidance([line], locale)[0];
+}
+
+export function LiveView(props: LiveViewProps) {
+  const { record, side } = props;
+  const s = useStrings(strings);
+  const hasReference = !!(side === "front" ? record.golden_front_file : record.golden_back_file);
+  if (!hasReference) {
+    return (
+      <div className={styles.empty}>
+        <h2 className={styles.emptyTitle}>{s.noRefTitle(side === "front" ? s.front : s.back)}</h2>
+        <p className={styles.emptyHelp}>{s.noRefHelp}</p>
+        <Button variant="primary" onClick={props.onExit}>{s.exit}</Button>
+      </div>
+    );
+  }
+  return <Aim {...props} />;
+}
+
+function Aim({ record, side, mode, onModeChange, onExit }: LiveViewProps) {
+  const s = useStrings(strings);
+  const { locale } = useI18n();
+  const profileId = record.profile.id;
+  const refFile = (side === "front" ? record.golden_front_file : record.golden_back_file) ?? "";
+  const refKey = `${profileId}|${side}|${refFile}`;
+
+  const [cam, setCam] = useState<Cam>({ state: "starting" });
+  const [wantOn, setWantOn] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const [session, setSession] = useState(0);
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [deviceId, setDeviceId] = useState(() => readPref(PREF_CAMERA) ?? "");
+  const [activeId, setActiveId] = useState("");
+  const [outline, setOutline] = useState(() => {
+    const n = Number(readPref(PREF_OUTLINE));
+    return readPref(PREF_OUTLINE) !== null && n >= 0 && n <= 1 ? n : 0.65;
+  });
+  const [sound, setSound] = useState(() => readPref(PREF_SOUND) === "1");
+  const [scored, setScored] = useState<{ key: string; res: LiveAlignmentScore } | null>(null);
+  const [scoreError, setScoreError] = useState("");
+  const [ghost, setGhost] = useState<{ key: string; url: string } | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const audioRef = useRef<AudioContext | null>(null);
+  const mounted = useRef(false);
+  const soundRef = useRef(sound);
+  const camRef = useRef(cam);
+  const lockRef = useRef<{ key: string; locked: boolean }>({ key: "", locked: false });
+  soundRef.current = sound;
+  camRef.current = cam;
+
+  const live = cam.state === "live";
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const closeAudio = useCallback(() => {
+    const ctx = audioRef.current;
+    audioRef.current = null;
+    if (ctx && ctx.state !== "closed") ctx.close().catch(() => {});
+  }, []);
+  useEffect(() => closeAudio, [closeAudio]);
+
+  // The reference outline
+  useEffect(() => {
+    let on = true;
+    api
+      .getGoldenPreview(profileId, side)
+      .then((p) => on && setGhost({ key: refKey, url: p.wireframe_url }))
+      .catch(() => {});
+    return () => {
+      on = false;
+    };
+  }, [profileId, side, refKey]);
+  const ghostUrl = ghost?.key === refKey ? ghost.url : null;
+
+  // Camera list: refreshed when cameras come and go, and after permission (labels are empty before)
+  const refreshDevices = useCallback(async () => {
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      if (mounted.current) setDevices(all.filter((d) => d.kind === "videoinput"));
+    } catch {
+      // no media devices in this environment
+    }
+  }, []);
+  useEffect(() => {
+    void refreshDevices();
+    const md = navigator.mediaDevices;
+    md?.addEventListener?.("devicechange", refreshDevices);
+    return () => md?.removeEventListener?.("devicechange", refreshDevices);
+  }, [refreshDevices]);
+
+  const start = useCallback(() => {
+    setWantOn(true);
+    setAttempt((a) => a + 1);
+  }, []);
+
+  // A camera shows up while the page explains that there is none: try again, once per change.
+  useEffect(() => {
+    const c = camRef.current;
+    if (devices.length > 0 && c.state === "error" && c.kind === "none") start();
+  }, [devices.length, start]);
+
+  // The stream. Every path that ends it stops every track, even when getUserMedia answers late.
+  useEffect(() => {
+    if (!wantOn) {
+      setCam({ state: "off" });
+      return;
+    }
+    const video = videoRef.current;
+    let cancelled = false;
+    let stream: MediaStream | null = null;
+    setCam({ state: "starting" });
+    setScored(null);
+
+    (async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("no media devices", "NotFoundError");
+        const size = { width: { ideal: FRAME_W }, height: { ideal: FRAME_H } };
+        const got = await navigator.mediaDevices.getUserMedia({
+          video: deviceId ? { deviceId: { exact: deviceId }, ...size } : size,
+        });
+        if (cancelled) {
+          got.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        stream = got;
+        const track = got.getVideoTracks()[0];
+        track?.addEventListener("ended", () => {
+          if (!cancelled) setCam({ state: "error", kind: "lost" });
+        });
+        if (video) {
+          video.srcObject = got;
+          await video.play().catch((e: unknown) => {
+            if (!cancelled) throw e;
+          });
+        }
+        if (cancelled) return;
+        setActiveId(track?.getSettings().deviceId ?? "");
+        setSession((n) => n + 1);
+        setCam({ state: "live" });
+        void refreshDevices();
+      } catch (e) {
+        if (cancelled) return;
+        const kind = classify(e);
+        const name = e && typeof e === "object" && "name" in e ? String((e as { name: unknown }).name) : "";
+        if (deviceId && name === "OverconstrainedError") {
+          // the camera that was chosen last time is gone: use the default one
+          setDeviceId("");
+          return;
+        }
+        setCam({ state: "error", kind });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      stream?.getTracks().forEach((t) => t.stop());
+      if (video) video.srcObject = null;
+      closeAudio();
+    };
+  }, [wantOn, deviceId, attempt, refreshDevices, closeAudio]);
+
+  const tone = useCallback((freq: number, ms: number, vol: number) => {
+    if (!soundRef.current) return;
+    try {
+      const ctx = audioRef.current ?? new AudioContext();
+      audioRef.current = ctx;
+      if (ctx.state === "suspended") void ctx.resume();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t = ctx.currentTime;
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(vol, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + ms / 1000 + 0.02);
+    } catch {
+      // audio can be unavailable; the screen still says everything
+    }
+  }, []);
+
+  // The scoring loop: one at a time, the next one scheduled only after the answer arrived.
+  // A new loop replaces the old one when anything it depends on changes; the old one's late
+  // answer is dropped because its `active` flag is off.
+  useEffect(() => {
+    if (!live) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
+    const key = `${profileId}|${side}|${mode}|${session}`;
+    setScoreError("");
+
+    const tick = async () => {
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
+      const g = canvas?.getContext("2d");
+      if (active && video && canvas && g && video.readyState >= 2 && video.videoWidth > 0) {
+        g.drawImage(video, 0, 0, FRAME_W, FRAME_H);
+        const frame = canvas.toDataURL("image/jpeg", 0.78);
+        try {
+          const res = await api.scoreLiveFrameB64(profileId, side, mode, frame);
+          if (!active) return;
+          failures = 0;
+          setScoreError("");
+          setScored({ key, res });
+          const was = lockRef.current.key === key && lockRef.current.locked;
+          lockRef.current = { key, locked: res.quality.passed };
+          if (res.quality.passed) {
+            if (!was) tone(880, 140, 0.09);
+          } else if (res.quality.confidence_score > 45) {
+            tone(440, 40, 0.025);
+          }
+        } catch (e) {
+          if (!active) return;
+          failures += 1;
+          if (failures >= ERROR_STREAK) {
+            // Never leave an old "locked" on screen that can no longer be confirmed.
+            setScored(null);
+            lockRef.current = { key, locked: false };
+            setScoreError(typeof e === "string" ? e : e instanceof Error ? e.message : "");
+          }
+        }
+      }
+      if (active) timer = setTimeout(tick, LOOP_MS);
+    };
+    timer = setTimeout(tick, 250);
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [live, profileId, side, mode, session, tone]);
+
+  const score = scored && scored.key === `${profileId}|${side}|${mode}|${session}` ? scored.res : null;
+  const q = score?.quality ?? null;
+  const locked = !!q?.passed && live;
+  const quad = live ? score?.board_quad_norm ?? null : null;
+  const roi = record.profile.board_roi;
+
+  // What the one big instruction says
+  let title: string;
+  let help: string[] = [];
+  if (cam.state === "error") {
+    const k = cam.kind;
+    title = k === "none" ? s.noCameraTitle : k === "denied" ? s.deniedTitle : k === "busy" ? s.busyTitle : k === "lost" ? s.lostTitle : s.otherTitle;
+    help = [k === "none" ? s.noCameraHelp : k === "denied" ? s.deniedHelp : k === "busy" ? s.busyHelp : k === "lost" ? s.lostHelp : s.otherHelp];
+  } else if (cam.state === "off") {
+    title = s.off;
+    help = [s.offHelp];
+  } else if (cam.state === "starting") {
+    title = s.starting;
+  } else if (!q) {
+    title = s.looking;
+  } else if (q.passed) {
+    title = s.locked;
+  } else {
+    const lines = q.guidance.filter((l) => l !== "Alignment locked");
+    title = lines.length ? headline(lines[0], s, locale) : s.steady;
+    help = formatGuidance(lines.slice(1), locale);
+  }
+  const problem = cam.state === "error";
+
+  const pickCamera = (id: string) => {
+    setDeviceId(id);
+    writePref(PREF_CAMERA, id);
+    setWantOn(true);
+  };
+
+  const camValue = deviceId || activeId;
+  const percent = q ? Math.max(0, Math.min(100, Math.round(q.confidence_score))) : 0;
+
+  return (
+    <div className={styles.root}>
+      <div className={styles.stage}>
+        <div className={styles.frame} role="img" aria-label={s.view}>
+          <video ref={videoRef} className={cx(styles.video, !live && styles.hidden)} muted playsInline autoPlay />
+          {ghostUrl && <img src={ghostUrl} alt="" className={styles.ghost} style={{ opacity: outline }} draggable={false} />}
+          <svg className={styles.overlay} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            <rect x={roi.x * 100} y={roi.y * 100} width={roi.w * 100} height={roi.h * 100} className={styles.roiShade} />
+            <rect x={roi.x * 100} y={roi.y * 100} width={roi.w * 100} height={roi.h * 100} className={styles.roi} />
+            {quad && (
+              <polygon
+                points={quad.map((p) => `${p[0] * 100},${p[1] * 100}`).join(" ")}
+                className={styles.quad}
+                style={{ stroke: locked ? "var(--ok)" : "var(--warn)", fill: locked ? "var(--ok)" : "var(--warn)" }}
+              />
+            )}
+          </svg>
+        </div>
+        <canvas ref={canvasRef} width={FRAME_W} height={FRAME_H} hidden />
+      </div>
+
+      <aside className={styles.panel}>
+        <div className={styles.top}>
+          <h2 className={cx(styles.headline, locked && styles.locked)} aria-live="polite">
+            {cam.state === "starting" && <Spinner size={22} className={styles.spin} />}
+            {title}
+          </h2>
+          {help.map((h) => (
+            <p key={h} className={styles.help}>{h}</p>
+          ))}
+
+          {live && (
+            <div className={styles.meter}>
+              <div className={styles.meterRow}>
+                <span>{s.confidence}</span>
+                <span className={styles.num}>{q ? `${percent}%` : ""}</span>
+              </div>
+              <div
+                className={styles.bar}
+                role="progressbar"
+                aria-label={s.confidence}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+              >
+                <span className={cx(styles.fill, locked && styles.fillOk)} style={{ width: `${percent}%` }} />
+              </div>
+              {scoreError !== "" && <p className={styles.warn}>{s.scoreError(scoreError)}</p>}
+            </div>
+          )}
+
+          {q && live && (
+            <details className={styles.details}>
+              <summary><Icon name="chevron-down" size={14} className={styles.caret} />{s.details}</summary>
+              <dl>
+                <dt>{s.inliers}</dt>
+                <dd>{q.inliers}</dd>
+                <dt>{s.error}</dt>
+                <dd>{fmt(q.mean_reproj_err_px, 2)} px</dd>
+                <dt>{s.scale}</dt>
+                <dd>{fmt(q.scale_factor, 3)}&times;</dd>
+                <dt>{s.tilt}</dt>
+                <dd>{fmt(q.rotation_deg, 1)}&deg;</dd>
+                <dt>{s.shift}</dt>
+                <dd>{fmt(q.center_shift_px, 1)} px</dd>
+              </dl>
+            </details>
+          )}
+        </div>
+
+        <div className={styles.controls}>
+          <Field label={s.camera}>
+            <Select value={camValue} onChange={(e) => pickCamera(e.target.value)} disabled={devices.length === 0}>
+              {devices.length === 0 && <option value="">{s.noCameraOption}</option>}
+              {devices.map((d, i) => (
+                <option key={d.deviceId || i} value={d.deviceId}>
+                  {d.label || s.cameraN(i + 1)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Segmented<AlignmentMode>
+            label={s.holding}
+            options={[
+              { value: "handheld", label: s.handheld },
+              { value: "fixed", label: s.stand },
+            ]}
+            value={mode}
+            onChange={onModeChange}
+          />
+          <Field label={s.outline}>
+            <Slider
+              min={0}
+              max={1}
+              step={0.05}
+              value={outline}
+              onChange={(n) => {
+                setOutline(n);
+                writePref(PREF_OUTLINE, String(n));
+              }}
+            />
+          </Field>
+          <Switch
+            checked={sound}
+            label={s.sound}
+            onChange={(on) => {
+              setSound(on);
+              writePref(PREF_SOUND, on ? "1" : "0");
+              if (!on) closeAudio();
+            }}
+          />
+        </div>
+
+        <div className={styles.actions}>
+          {cam.state === "off" || problem ? (
+            <Button variant="primary" onClick={start}>{s.start}</Button>
+          ) : (
+            <Button onClick={() => setWantOn(false)}>{s.stop}</Button>
+          )}
+          <Button variant="ghost" onClick={onExit}>{s.exit}</Button>
+        </div>
+      </aside>
+    </div>
+  );
+}

@@ -150,7 +150,7 @@ export interface GoldenPreviewPayload {
 
 export interface InspectionPayload {
   report: AnalysisReport;
-  overlay_rgb_url: string;
+  blend_url: string;
   delta_map_url: string;
   uut_thermal_url: string;
   golden_thermal_url: string;

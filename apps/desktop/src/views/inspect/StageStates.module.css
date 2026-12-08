@@ -1,0 +1,51 @@
+.state {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+  padding: var(--s6);
+  text-align: center;
+  background: var(--stage);
+}
+.title { font-size: var(--fs-xl); font-weight: 600; line-height: 1.25; letter-spacing: -0.01em; max-width: 30ch; text-wrap: balance; }
+.body { color: var(--muted); max-width: 44ch; text-wrap: pretty; }
+.detail { max-width: 56ch; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--text); }
+.actions { display: flex; align-items: center; gap: var(--s3); margin-top: var(--s3); }
+.quiet { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s5); }
+.quiet > button:not(:hover) { color: var(--muted); }
+
+/* The outline a capture will fill, so there is something to aim a file at */
+.drop { position: relative; container-type: size; }
+.drop > * { position: relative; }
+.drop::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(100cqw - var(--s6) * 2, (100cqh - var(--s6) * 2) * 4 / 3);
+  aspect-ratio: 4 / 3;
+  transform: translate(-50%, -50%);
+  border: 1px dashed color-mix(in srgb, var(--text) 26%, transparent);
+  border-radius: calc(var(--radius) * 1.5);
+  pointer-events: none;
+}
+
+.chip {
+  position: absolute;
+  top: var(--s4);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s4);
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  font-size: var(--fs-sm);
+}

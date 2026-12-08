@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "blueprint",
+  "name": "Blueprint",
+  "author": "CB Analyzer",
+  "version": "1.0.0",
+  "appearance": "dark",
+  "colors": {
+    "background": "#0a2540",
+    "surface": "#0f3050",
+    "raised": "#19406a",
+    "border": "#2d5a89",
+    "text": "#e8f1fb",
+    "muted": "#a2bddb",
+    "accent": "#f2f7ff",
+    "onAccent": "#0a2540",
+    "hot": "#ff8f6b",
+    "cold": "#62d6ff",
+    "ok": "#6fe0a8",
+    "warn": "#ffd166",
+    "stage": "#061a2e"
+  },
+  "radius": 4
+}

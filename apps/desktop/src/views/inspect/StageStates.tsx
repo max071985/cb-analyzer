@@ -1,0 +1,136 @@
+import { Button, Kbd, Segmented, Spinner } from "../../ui";
+import { cx } from "../../ui/cx";
+import { useStrings } from "../../useStrings";
+import type { AlignmentMode, BoardSide } from "../../types";
+import type { BusyKind } from "../../state/session";
+import { strings } from "./strings";
+import styles from "./StageStates.module.css";
+
+export function NoBoards({ onNew, onImport }: { onNew: () => void; onImport: () => void }) {
+  const s = useStrings(strings);
+  return (
+    <div className={styles.state} data-testid="state-no-boards">
+      <h2 className={styles.title}>{s.noBoardsTitle}</h2>
+      <p className={styles.body}>{s.noBoardsBody}</p>
+      <div className={styles.actions}>
+        <Button variant="primary" onClick={onNew} data-autofocus>
+          {s.newBoard}
+        </Button>
+        <Button onClick={onImport}>{s.importBoard}</Button>
+      </div>
+    </div>
+  );
+}
+
+export function NeedReference({ side, onChoose }: { side: BoardSide; onChoose: () => void }) {
+  const s = useStrings(strings);
+  return (
+    <div className={cx(styles.state, styles.drop)} data-testid="state-need-reference">
+      <h2 className={styles.title}>{s.needRefTitle(side)}</h2>
+      <p className={styles.body}>{s.needRefBody}</p>
+      <div className={styles.actions}>
+        <Button variant="primary" onClick={onChoose}>
+          {s.chooseReference}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export interface ReadyProps {
+  side: BoardSide;
+  mode: AlignmentMode;
+  soakSeconds: number;
+  watching: boolean;
+  warming: boolean;
+  onChoose: () => void;
+  onWatch: () => void;
+  onWarm: () => void;
+  onMode: (m: AlignmentMode) => void;
+}
+
+export function Ready(p: ReadyProps) {
+  const s = useStrings(strings);
+  return (
+    <div className={cx(styles.state, styles.drop)} data-testid="state-ready">
+      <h2 className={styles.title}>{s.readyTitle}</h2>
+      <p className={styles.body}>{s.readyBody(p.side)}</p>
+      <div className={styles.actions}>
+        <Button variant="primary" onClick={p.onChoose}>
+          {s.chooseCapture}
+        </Button>
+        <Kbd>O</Kbd>
+      </div>
+      <div className={styles.quiet}>
+        {!p.watching && (
+          <Button variant="ghost" size="sm" onClick={p.onWatch}>
+            {s.watchFolder}
+          </Button>
+        )}
+        {!p.warming && (
+          <Button variant="ghost" size="sm" onClick={p.onWarm}>
+            {s.warmUp(p.soakSeconds)}
+          </Button>
+        )}
+        <Segmented
+          size="sm"
+          label={s.modeLabel}
+          value={p.mode}
+          onChange={p.onMode}
+          options={[
+            { value: "handheld", label: s.handheld },
+            { value: "fixed", label: s.stand },
+          ]}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function Busy({ kind }: { kind: BusyKind }) {
+  const s = useStrings(strings);
+  const text = kind === "reference" ? s.busyReference : kind === "align" ? s.busyAlign : s.busyInspect;
+  return (
+    <div className={styles.state} role="status" data-testid="state-busy">
+      <Spinner size={22} />
+      <p className={styles.body}>{text}</p>
+    </div>
+  );
+}
+
+/** Floats over a dimmed previous result. */
+export function BusyChip({ kind }: { kind: BusyKind }) {
+  const s = useStrings(strings);
+  const text = kind === "reference" ? s.busyReference : kind === "align" ? s.busyAlign : s.busyInspect;
+  return (
+    <div className={styles.chip} role="status" data-testid="state-busy">
+      <Spinner size={16} />
+      {text}
+    </div>
+  );
+}
+
+export interface ErrorStateProps {
+  kind: BusyKind | null;
+  message: string;
+  onChoose: () => void;
+  /** Present when an earlier result can be shown again. */
+  onBack?: () => void;
+}
+
+export function ErrorState({ kind, message, onChoose, onBack }: ErrorStateProps) {
+  const s = useStrings(strings);
+  return (
+    <div className={styles.state} role="alert" data-testid="state-error">
+      <h2 className={styles.title}>{kind === "reference" ? s.errReference : s.errInspect}</h2>
+      <p className={styles.detail}>{message}</p>
+      <p className={styles.body}>{s.errHint}</p>
+      <div className={styles.actions}>
+        <Button variant="primary" onClick={onChoose}>
+          {s.chooseAnother}
+        </Button>
+        {onBack && <Button onClick={onBack}>{s.lastResult}</Button>}
+      </div>
+    </div>
+  );
+}
