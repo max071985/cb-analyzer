@@ -1,6 +1,7 @@
 .host {
   position: fixed;
-  inset: auto var(--s4) var(--s4) auto;
+  /* bottom left: the right side holds the next-step buttons */
+  inset: auto auto var(--s4) var(--s4);
   margin: 0;
   padding: 0;
   border: 0;

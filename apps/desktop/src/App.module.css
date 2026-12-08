@@ -1,0 +1,34 @@
+.app { height: 100%; display: flex; flex-direction: column; background: var(--bg); color: var(--text); }
+
+.top {
+  flex: none;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: 0 var(--s3) 0 var(--s3);
+  border-bottom: 1px solid var(--line);
+}
+.spacer { flex: 1; }
+.main { flex: 1; min-height: 0; display: flex; }
+
+.aim[aria-pressed="true"] { background: var(--raised); }
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  max-width: 280px;
+  height: 28px;
+  padding: 0 var(--s2) 0 var(--s3);
+  border: 1px solid var(--ctl-border);
+  border-radius: 99px;
+  background: var(--raised);
+  color: var(--text);
+  font: 400 var(--fs-sm) / 1 var(--font);
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--dur) var(--ease);
+}
+.chip:hover { background: var(--hover); }
+.chip svg { color: var(--muted); flex: none; }
+.chipText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
