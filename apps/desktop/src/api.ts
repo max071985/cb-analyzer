@@ -12,6 +12,7 @@ import type {
   ProfileRecord,
   ThroughBoardMatch,
 } from "./types";
+import type { ThemeDef, ThemeList } from "./theme/types";
 
 export const api = {
   listProfiles: () => invoke<ProfileRecord[]>("list_profiles"),
@@ -39,10 +40,14 @@ export const api = {
       filePath,
     }),
   runManualAlignment: (
+    profileId: string,
+    side: BoardSide,
     uutPtsNorm: [number, number][],
     goldPtsNorm: [number, number][]
   ) =>
     invoke<InspectionPayload>("run_manual_alignment", {
+      profileId,
+      side,
       uutPtsNorm,
       goldPtsNorm,
     }),
@@ -51,8 +56,8 @@ export const api = {
       frontReport,
       backReport,
     }),
-  exportHtmlReport: (outDir: string) =>
-    invoke<string>("export_html_report", { outDir }),
+  exportHtmlReport: (profileId: string, side: BoardSide, outDir: string) =>
+    invoke<string>("export_html_report", { profileId, side, outDir }),
   exportProfileBundle: (profileId: string, outPath: string) =>
     invoke<string>("export_profile_bundle", { profileId, outPath }),
   importProfileBundle: (bundlePath: string) =>
@@ -74,6 +79,12 @@ export const api = {
   stopWatchFolder: () => invoke<void>("stop_watch_folder"),
   listInspections: (profileId: string) =>
     invoke<InspectionRecord[]>("list_inspections", { profileId }),
+  listThemes: () => invoke<ThemeList>("list_themes"),
+  installTheme: (filePath: string) =>
+    invoke<ThemeDef>("install_theme", { filePath }),
+  removeTheme: (id: string) => invoke<void>("remove_theme", { id }),
+  exportTheme: (theme: ThemeDef, outPath: string) =>
+    invoke<string>("export_theme", { theme, outPath }),
 
   pickJpegFile: async (title: string): Promise<string | null> => {
     const res = await open({
@@ -106,5 +117,23 @@ export const api = {
       filters: [{ name: "CB Profile Bundle", extensions: ["cbprofile"] }],
     });
     return typeof res === "string" ? res : null;
+  },
+  pickThemeFile: async (title: string): Promise<string | null> => {
+    const res = await open({
+      title,
+      multiple: false,
+      filters: [{ name: "CB Theme", extensions: ["cbtheme"] }],
+    });
+    return typeof res === "string" ? res : null;
+  },
+  pickSaveTheme: async (
+    defaultName: string,
+    title = "Export theme"
+  ): Promise<string | null> => {
+    return save({
+      title,
+      defaultPath: `${defaultName}.cbtheme`,
+      filters: [{ name: "CB Theme", extensions: ["cbtheme"] }],
+    });
   },
 };

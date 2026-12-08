@@ -23,5 +23,5 @@ pub use flir::{CameraCalibration, CaptureSource, FlirRjpegSource, PipInfo, Therm
 pub use profile::{AlignmentMode, AnomalyThresholds, BoardProfile, BoardSide, BoardZone, RectNorm};
 pub use render::{
     encode_rgb_png_bytes, encode_rgba_png_bytes, render_delta_image, render_edge_wireframe_rgba,
-    render_overlay_rgb, render_thermal_image, render_thermal_png, write_comparison_report_html,
+    render_heat_blend_rgb, render_overlay_rgb, render_thermal_image, render_thermal_png, write_comparison_report_html,
 };
