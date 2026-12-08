@@ -1,0 +1,489 @@
+use crate::analyze::{AnalysisReport, AnomalyPolarity};
+use crate::error::CoreError;
+use crate::flir::ThermalFrame;
+use crate::profile::BoardProfile;
+use image::codecs::png::PngEncoder;
+use image::{ColorType, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage};
+use std::path::Path;
+
+/// Renders a fixed-scale Ironbow/Inferno thermal PNG scaled to `out_w x out_h`.
+pub fn render_thermal_png(
+    temps: &[f32],
+    w: usize,
+    h: usize,
+    t_min: f32,
+    t_max: f32,
+    out_path: impl AsRef<Path>,
+) -> Result<(), CoreError> {
+    let img = render_thermal_image(temps, w, h, t_min, t_max, 4);
+    img.save(out_path)?;
+    Ok(())
+}
+
+pub fn render_thermal_image(
+    temps: &[f32],
+    w: usize,
+    h: usize,
+    t_min: f32,
+    t_max: f32,
+    scale: u32,
+) -> RgbImage {
+    let out_w = w as u32 * scale;
+    let out_h = h as u32 * scale;
+    let mut img = RgbImage::new(out_w, out_h);
+    let span = (t_max - t_min).max(0.5);
+    for y in 0..out_h {
+        let sy = ((y as f32 + 0.5) / scale as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+        for x in 0..out_w {
+            let sx = ((x as f32 + 0.5) / scale as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+            let t = sample_f32_bilinear(temps, w, h, sx, sy);
+            let px = if t.is_finite() {
+                ironbow_lut(((t - t_min) / span).clamp(0.0, 1.0))
+            } else {
+                Rgb([18, 18, 22])
+            };
+            img.put_pixel(x, y, px);
+        }
+    }
+    img
+}
+
+/// Renders a diverging Blue(cold) -> Neutral -> Red/Yellow(hot) delta map.
+pub fn render_delta_image(
+    deltas: &[f32],
+    w: usize,
+    h: usize,
+    max_abs_c: f32,
+    scale: u32,
+) -> RgbImage {
+    let out_w = w as u32 * scale;
+    let out_h = h as u32 * scale;
+    let mut img = RgbImage::new(out_w, out_h);
+    let limit = max_abs_c.max(1.0);
+    for y in 0..out_h {
+        let sy = ((y as f32 + 0.5) / scale as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+        for x in 0..out_w {
+            let sx = ((x as f32 + 0.5) / scale as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+            let d = sample_f32_bilinear(deltas, w, h, sx, sy);
+            let px = if !d.is_finite() {
+                Rgb([18, 18, 22])
+            } else {
+                diverging_lut((d / limit).clamp(-1.0, 1.0))
+            };
+            img.put_pixel(x, y, px);
+        }
+    }
+    img
+}
+
+/// Overlays anomaly heatmap, board ROI, bounding boxes, and labels onto the clean aligned RGB.
+pub fn render_overlay_rgb(
+    base_rgb: &RgbImage,
+    report: &AnalysisReport,
+    w: usize,
+    h: usize,
+    profile: &BoardProfile,
+) -> RgbImage {
+    let mut out = base_rgb.clone();
+    let out_w = out.width();
+    let out_h = out.height();
+    let sx_scale = out_w as f32 / w as f32;
+    let sy_scale = out_h as f32 / h as f32;
+
+    // Alpha-blend significant envelope deltas onto clean RGB
+    for y in 0..out_h {
+        let sy = ((y as f32 + 0.5) / sy_scale - 0.5).clamp(0.0, (h - 1) as f32);
+        for x in 0..out_w {
+            let sx = ((x as f32 + 0.5) / sx_scale - 0.5).clamp(0.0, (w - 1) as f32);
+            let d = sample_f32_bilinear(&report.env_delta_map, w, h, sx, sy);
+            if d.is_finite() && d.abs() >= 2.0 {
+                let alpha = ((d.abs() - 2.0) / 14.0).clamp(0.18, 0.72);
+                let col = if d > 0.0 {
+                    // Hot: orange -> bright red/yellow
+                    let k = ((d - 2.0) / 18.0).clamp(0.0, 1.0);
+                    Rgb([255, (90.0 + 130.0 * k) as u8, 25])
+                } else {
+                    // Cold: cyan -> deep blue
+                    let k = ((-d - 2.0) / 12.0).clamp(0.0, 1.0);
+                    Rgb([30, (180.0 - 90.0 * k) as u8, 255])
+                };
+                let bg = out.get_pixel(x, y).0;
+                out.put_pixel(
+                    x,
+                    y,
+                    Rgb([
+                        (bg[0] as f32 * (1.0 - alpha) + col.0[0] as f32 * alpha) as u8,
+                        (bg[1] as f32 * (1.0 - alpha) + col.0[1] as f32 * alpha) as u8,
+                        (bg[2] as f32 * (1.0 - alpha) + col.0[2] as f32 * alpha) as u8,
+                    ]),
+                );
+            }
+        }
+    }
+
+    // Draw board ROI border (subtle green)
+    let rx0 = (profile.board_roi.x * out_w as f32) as i32;
+    let ry0 = (profile.board_roi.y * out_h as f32) as i32;
+    let rx1 = ((profile.board_roi.x + profile.board_roi.w) * out_w as f32) as i32;
+    let ry1 = ((profile.board_roi.y + profile.board_roi.h) * out_h as f32) as i32;
+    draw_rect(&mut out, rx0, ry0, rx1, ry1, Rgb([60, 220, 120]), 1);
+
+    // Draw anomaly bounding boxes + labels
+    for a in &report.anomalies {
+        let bx0 = (a.bbox_thermal.0 as f32 * sx_scale) as i32 - 3;
+        let by0 = (a.bbox_thermal.1 as f32 * sy_scale) as i32 - 3;
+        let bx1 = ((a.bbox_thermal.2 + 1) as f32 * sx_scale) as i32 + 3;
+        let by1 = ((a.bbox_thermal.3 + 1) as f32 * sy_scale) as i32 + 3;
+        let col = match a.polarity {
+            AnomalyPolarity::Hot => Rgb([255, 70, 50]),
+            AnomalyPolarity::Cold => Rgb([70, 190, 255]),
+        };
+        draw_rect(&mut out, bx0, by0, bx1, by1, col, 2);
+
+        let label = format!("#{} {:+.1}C", a.id, a.peak_env_delta_c);
+        let lx = bx0.clamp(4, out_w as i32 - 120);
+        let ly = if by0 > 18 { by0 - 15 } else { by1 + 4 };
+        draw_label_box(&mut out, lx, ly, &label, col);
+    }
+
+    out
+}
+
+/// Writes PNG artifacts, `report.json`, and an offline self-contained `report.html`.
+pub fn write_comparison_report_html(
+    out_dir: impl AsRef<Path>,
+    golden: &ThermalFrame,
+    aligned_uut_temp_c: &[f32],
+    aligned_uut_fov_rgb: &RgbImage,
+    report: &AnalysisReport,
+    profile: &BoardProfile,
+) -> Result<(), CoreError> {
+    let dir = out_dir.as_ref();
+    std::fs::create_dir_all(dir)?;
+
+    let w = golden.thermal_width;
+    let h = golden.thermal_height;
+    let t_min = report.stats.gold_min_c.min(report.stats.uut_min_c).min(20.0);
+    let t_max = report.stats.gold_max_c.max(report.stats.uut_max_c).max(40.0);
+
+    let gold_img = render_thermal_image(&golden.temp_c, w, h, t_min, t_max, 4);
+    let uut_img = render_thermal_image(aligned_uut_temp_c, w, h, t_min, t_max, 4);
+    let delta_img = render_delta_image(&report.env_delta_map, w, h, 20.0, 4);
+    let overlay_img = render_overlay_rgb(aligned_uut_fov_rgb, report, w, h, profile);
+
+    gold_img.save(dir.join("golden_thermal.png"))?;
+    uut_img.save(dir.join("uut_thermal.png"))?;
+    delta_img.save(dir.join("delta_map.png"))?;
+    overlay_img.save(dir.join("overlay_rgb.png"))?;
+
+    let json_text = serde_json::to_string_pretty(report)?;
+    std::fs::write(dir.join("report.json"), json_text)?;
+
+    let html = build_report_html(report, t_min, t_max);
+    std::fs::write(dir.join("report.html"), html)?;
+    Ok(())
+}
+
+fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String {
+    let mut rows = String::new();
+    if report.anomalies.is_empty() {
+        rows.push_str(
+            "<tr><td colspan=\"7\" style=\"color:#4ade80;text-align:center;\">No thermal anomalies detected above thresholds.</td></tr>",
+        );
+    } else {
+        for a in &report.anomalies {
+            let badge_col = match a.polarity {
+                AnomalyPolarity::Hot => "#ef4444",
+                AnomalyPolarity::Cold => "#38bdf8",
+            };
+            let hints = a.triage_hints.join("<br>");
+            rows.push_str(&format!(
+                "<tr><td>#{}</td><td style=\"color:{badge_col};font-weight:600\">{:?} ({:?})</td><td>{} px</td><td>{:.1}°C</td><td>{:.1}°C</td><td>{:+.1}°C</td><td>{hints}</td></tr>",
+                a.id, a.polarity, a.severity, a.area_px, a.peak_uut_c, a.peak_gold_c, a.peak_env_delta_c
+            ));
+        }
+    }
+
+    let shift_banner = match &report.stats.global_shift_warning {
+        Some(msg) => format!("<div class=\"warn\">{msg}</div>"),
+        None => String::new(),
+    };
+
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>cb-analyzer Report — {uut} vs {gold}</title>
+<style>
+  body {{ font-family: system-ui, -apple-system, sans-serif; background:#0f172a; color:#e2e8f0; margin:24px; }}
+  h1, h2 {{ margin: 0 0 12px 0; }}
+  .meta {{ color:#94a3b8; font-size:14px; margin-bottom:16px; }}
+  .warn {{ background:#422006; border:1px solid #f59e0b; color:#fde68a; padding:10px 14px; border-radius:6px; margin-bottom:16px; }}
+  .grid {{ display:grid; grid-template-columns: repeat(2, minmax(300px, 1fr)); gap:16px; margin-bottom:24px; }}
+  .card {{ background:#1e293b; border:1px solid #334155; border-radius:8px; padding:12px; }}
+  .card img {{ width:100%; height:auto; border-radius:4px; display:block; }}
+  .card h3 {{ margin:0 0 8px 0; font-size:14px; color:#cbd5e1; }}
+  table {{ width:100%; border-collapse:collapse; background:#1e293b; border-radius:8px; overflow:hidden; }}
+  th, td {{ padding:10px 12px; border-bottom:1px solid #334155; text-align:left; font-size:14px; vertical-align:top; }}
+  th {{ background:#0f172a; color:#94a3b8; }}
+</style>
+</head>
+<body>
+  <h1>PCB Thermal Inspection Report</h1>
+  <div class="meta">
+    Profile: <b>{prof}</b> | Side: <b>{side:?}</b> | Golden: <b>{gold}</b> | UUT: <b>{uut}</b><br>
+    Alignment ({mode:?}): <b>{conf:.1}%</b> ({inliers} inliers, reproj {reproj:.2} px, scale {scale:.3}x, polish=({px},{py})px) |
+    Fixed Thermal Scale: <b>{t_min:.1}°C – {t_max:.1}°C</b> |
+    Global ΔT Median: <b>{med:+.1}°C</b>
+  </div>
+  {shift_banner}
+  <div class="grid">
+    <div class="card"><h3>Anomaly Overlay on Clean Aligned RGB</h3><img src="overlay_rgb.png" alt="overlay"></div>
+    <div class="card"><h3>Envelope ΔT Map (Hot=Red, Cold=Blue)</h3><img src="delta_map.png" alt="delta"></div>
+    <div class="card"><h3>Golden Baseline ({t_min:.1}–{t_max:.1}°C)</h3><img src="golden_thermal.png" alt="golden"></div>
+    <div class="card"><h3>Aligned UUT ({t_min:.1}–{t_max:.1}°C)</h3><img src="uut_thermal.png" alt="uut"></div>
+  </div>
+  <h2>Detected Anomalies ({count})</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Type</th><th>Area</th><th>UUT Peak</th><th>Golden</th><th>Env ΔT</th><th>Triage Guidance</th></tr></thead>
+    <tbody>{rows}</tbody>
+  </table>
+</body>
+</html>
+"#,
+        uut = report.uut_source,
+        gold = report.golden_source,
+        prof = report.profile_id,
+        side = report.side,
+        mode = report.alignment.mode,
+        conf = report.alignment.confidence_score,
+        inliers = report.alignment.inliers,
+        reproj = report.alignment.mean_reproj_err_px,
+        scale = report.alignment.scale_factor,
+        px = report.alignment.thermal_polish_px.0,
+        py = report.alignment.thermal_polish_px.1,
+        med = report.stats.raw_delta_median_c,
+        count = report.anomalies.len(),
+    )
+}
+
+fn sample_f32_bilinear(arr: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
+    let x0 = x.floor() as isize;
+    let y0 = y.floor() as isize;
+    let x1 = (x0 + 1).min(w as isize - 1).max(0) as usize;
+    let y1 = (y0 + 1).min(h as isize - 1).max(0) as usize;
+    let cx0 = x0.clamp(0, w as isize - 1) as usize;
+    let cy0 = y0.clamp(0, h as isize - 1) as usize;
+    let fx = (x - x0 as f32).clamp(0.0, 1.0);
+    let fy = (y - y0 as f32).clamp(0.0, 1.0);
+
+    let v00 = arr[cy0 * w + cx0];
+    let v10 = arr[cy0 * w + x1];
+    let v01 = arr[y1 * w + cx0];
+    let v11 = arr[y1 * w + x1];
+    if !(v00.is_finite() && v10.is_finite() && v01.is_finite() && v11.is_finite()) {
+        return arr[cy0 * w + cx0];
+    }
+    let top = v00 * (1.0 - fx) + v10 * fx;
+    let bot = v01 * (1.0 - fx) + v11 * fx;
+    top * (1.0 - fy) + bot * fy
+}
+
+fn ironbow_lut(t: f32) -> Rgb<u8> {
+    let stops: [(f32, [f32; 3]); 5] = [
+        (0.00, [10.0, 8.0, 45.0]),
+        (0.25, [110.0, 20.0, 130.0]),
+        (0.50, [215.0, 65.0, 45.0]),
+        (0.75, [250.0, 180.0, 30.0]),
+        (1.00, [255.0, 255.0, 225.0]),
+    ];
+    lerp_stops(&stops, t)
+}
+
+fn diverging_lut(v: f32) -> Rgb<u8> {
+    if v >= 0.0 {
+        let stops: [(f32, [f32; 3]); 3] = [
+            (0.0, [28.0, 32.0, 42.0]),
+            (0.5, [235.0, 75.0, 35.0]),
+            (1.0, [255.0, 235.0, 80.0]),
+        ];
+        lerp_stops(&stops, v)
+    } else {
+        let stops: [(f32, [f32; 3]); 3] = [
+            (0.0, [28.0, 32.0, 42.0]),
+            (0.5, [35.0, 145.0, 245.0]),
+            (1.0, [180.0, 240.0, 255.0]),
+        ];
+        lerp_stops(&stops, -v)
+    }
+}
+
+fn lerp_stops(stops: &[(f32, [f32; 3])], t: f32) -> Rgb<u8> {
+    let t = t.clamp(0.0, 1.0);
+    for w in stops.windows(2) {
+        if t <= w[1].0 {
+            let k = (t - w[0].0) / (w[1].0 - w[0].0).max(1e-6);
+            return Rgb([
+                (w[0].1[0] + k * (w[1].1[0] - w[0].1[0])) as u8,
+                (w[0].1[1] + k * (w[1].1[1] - w[0].1[1])) as u8,
+                (w[0].1[2] + k * (w[1].1[2] - w[0].1[2])) as u8,
+            ]);
+        }
+    }
+    let last = stops[stops.len() - 1].1;
+    Rgb([last[0] as u8, last[1] as u8, last[2] as u8])
+}
+
+/// Encodes an `RgbImage` into in-memory PNG bytes.
+pub fn encode_rgb_png_bytes(img: &RgbImage) -> Result<Vec<u8>, CoreError> {
+    let mut buf = Vec::new();
+    let enc = PngEncoder::new(&mut buf);
+    enc.write_image(img.as_raw(), img.width(), img.height(), ColorType::Rgb8.into())?;
+    Ok(buf)
+}
+
+/// Encodes an `RgbaImage` into in-memory PNG bytes.
+pub fn encode_rgba_png_bytes(img: &RgbaImage) -> Result<Vec<u8>, CoreError> {
+    let mut buf = Vec::new();
+    let enc = PngEncoder::new(&mut buf);
+    enc.write_image(
+        img.as_raw(),
+        img.width(),
+        img.height(),
+        ColorType::Rgba8.into(),
+    )?;
+    Ok(buf)
+}
+
+/// Extracts prominent Sobel edges from `fov_rgb` as a transparent cyan-green wireframe
+/// for the Live UVC Alignment Coach ghost overlay.
+pub fn render_edge_wireframe_rgba(fov_rgb: &RgbImage) -> RgbaImage {
+    let w = fov_rgb.width() as usize;
+    let h = fov_rgb.height() as usize;
+    let mut out = RgbaImage::new(w as u32, h as u32);
+    if w < 3 || h < 3 {
+        return out;
+    }
+
+    let mut luma = vec![0i32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let p = fov_rgb.get_pixel(x as u32, y as u32).0;
+            luma[y * w + x] = (p[0] as i32 * 77 + p[1] as i32 * 150 + p[2] as i32 * 29) >> 8;
+        }
+    }
+
+    let mut mag = vec![0u16; w * h];
+    let mut hist = [0usize; 1024];
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let gx = -luma[(y - 1) * w + (x - 1)]
+                + luma[(y - 1) * w + (x + 1)]
+                - 2 * luma[y * w + (x - 1)]
+                + 2 * luma[y * w + (x + 1)]
+                - luma[(y + 1) * w + (x - 1)]
+                + luma[(y + 1) * w + (x + 1)];
+            let gy = -luma[(y - 1) * w + (x - 1)]
+                - 2 * luma[(y - 1) * w + x]
+                - luma[(y - 1) * w + (x + 1)]
+                + luma[(y + 1) * w + (x - 1)]
+                + 2 * luma[(y + 1) * w + x]
+                + luma[(y + 1) * w + (x + 1)];
+            let m = (gx.abs() + gy.abs()).min(1023) as u16;
+            mag[y * w + x] = m;
+            hist[m as usize] += 1;
+        }
+    }
+
+    // Keep top ~12% strongest edges (adaptive p88)
+    let target = (w * h * 88) / 100;
+    let mut acc = 0usize;
+    let mut thresh = 90u16;
+    for (val, &cnt) in hist.iter().enumerate() {
+        acc += cnt;
+        if acc >= target {
+            thresh = (val as u16).max(60);
+            break;
+        }
+    }
+
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let m = mag[y * w + x];
+            if m >= thresh {
+                let alpha = (((m - thresh) as u32 * 220) / 240 + 70).min(230) as u8;
+                out.put_pixel(x as u32, y as u32, Rgba([56, 224, 248, alpha]));
+            }
+        }
+    }
+    out
+}
+
+fn draw_rect(img: &mut RgbImage, x0: i32, y0: i32, x1: i32, y1: i32, col: Rgb<u8>, thick: i32) {
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    for t in 0..thick {
+        let lx0 = (x0 - t).clamp(0, w - 1);
+        let rx1 = (x1 + t).clamp(0, w - 1);
+        let ty0 = (y0 - t).clamp(0, h - 1);
+        let by1 = (y1 + t).clamp(0, h - 1);
+        for x in lx0..=rx1 {
+            img.put_pixel(x as u32, ty0 as u32, col);
+            img.put_pixel(x as u32, by1 as u32, col);
+        }
+        for y in ty0..=by1 {
+            img.put_pixel(lx0 as u32, y as u32, col);
+            img.put_pixel(rx1 as u32, y as u32, col);
+        }
+    }
+}
+
+fn draw_label_box(img: &mut RgbImage, x: i32, y: i32, text: &str, col: Rgb<u8>) {
+    let bw = (text.len() as i32 * 6) + 6;
+    let bh = 11i32;
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    for py in y.max(0)..(y + bh).min(h) {
+        for px in x.max(0)..(x + bw).min(w) {
+            img.put_pixel(px as u32, py as u32, Rgb([15, 20, 30]));
+        }
+    }
+    for (ci, ch) in text.chars().enumerate() {
+        let glyph = glyph_5x7(ch);
+        let gx = x + 3 + ci as i32 * 6;
+        let gy = y + 2;
+        for (row, bits) in glyph.iter().enumerate() {
+            for col_bit in 0..5 {
+                if (bits >> (4 - col_bit)) & 1 == 1 {
+                    let px = gx + col_bit;
+                    let py = gy + row as i32;
+                    if px >= 0 && px < w && py >= 0 && py < h {
+                        img.put_pixel(px as u32, py as u32, col);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch {
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        '#' => [0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        _ => [0x00; 7],
+    }
+}

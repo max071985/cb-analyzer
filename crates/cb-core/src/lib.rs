@@ -1,0 +1,27 @@
+//! Pure-Rust radiometric FLIR C5 decoding, dual-mode RGB-driven alignment,
+//! steep-gradient thermal anomaly detection, and offline report rendering.
+
+#![forbid(unsafe_code)]
+
+pub mod align;
+pub mod analyze;
+pub mod error;
+pub mod flir;
+pub mod profile;
+pub mod render;
+
+pub use align::{
+    AlignmentQuality, AlignmentResult, LiveAlignmentScore, align_to_golden,
+    align_with_manual_points, score_live_frame,
+};
+pub use analyze::{
+    AnalysisReport, AnomalyPolarity, BoardThermalStats, Severity, ThermalAnomaly,
+    ThroughBoardMatch, analyze_aligned_board, correlate_front_back,
+};
+pub use error::CoreError;
+pub use flir::{CameraCalibration, CaptureSource, FlirRjpegSource, PipInfo, ThermalFrame};
+pub use profile::{AlignmentMode, AnomalyThresholds, BoardProfile, BoardSide, BoardZone, RectNorm};
+pub use render::{
+    encode_rgb_png_bytes, encode_rgba_png_bytes, render_delta_image, render_edge_wireframe_rgba,
+    render_overlay_rgb, render_thermal_image, render_thermal_png, write_comparison_report_html,
+};

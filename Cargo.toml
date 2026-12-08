@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/cb-core",
+    "crates/cb-store",
+    "crates/cb-cli",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+pure-sift = "0.2.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+png = "0.18.1"
+ndarray = "0.16"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+base64 = "0.23"
+uuid = { version = "1", features = ["v4"] }
+notify = "9"
+
+[profile.dev]
+opt-level = 2
+
+[profile.test]
+opt-level = 2

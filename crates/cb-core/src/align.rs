@@ -1,0 +1,871 @@
+use crate::error::CoreError;
+use crate::flir::{ThermalFrame, sample_rgb_bilinear};
+use crate::profile::{AlignmentMode, BoardProfile, RectNorm};
+use image::{DynamicImage, GrayImage, Rgb, RgbImage};
+use ndarray::Array2;
+use pure_sift::{
+    DescriptorKind, FeatureMatch, Homography2D, MatchOptions, SiftFeature,
+    estimate_homography_ransac, extract_sift_features_with_kind, luma_to_array2,
+    match_descriptors_with_options,
+};
+use serde::{Deserialize, Serialize};
+
+/// Quality metrics and live-positioning guidance for an alignment attempt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlignmentQuality {
+    pub mode: AlignmentMode,
+    pub raw_matches: usize,
+    pub inliers: usize,
+    pub inlier_ratio: f32,
+    pub mean_reproj_err_px: f32,
+    pub scale_factor: f32,
+    pub rotation_deg: f32,
+    pub center_shift_px: f32,
+    pub thermal_polish_px: (i32, i32),
+    pub confidence_score: f32,
+    pub passed: bool,
+    pub guidance: Vec<String>,
+}
+
+/// Complete aligned UUT output mapped into Golden thermal & visual coordinates.
+#[derive(Debug, Clone)]
+pub struct AlignmentResult {
+    pub quality: AlignmentQuality,
+    /// `H_rgb` mapping UUT `640x480` RGB -> Golden `640x480` RGB.
+    pub h_rgb: [[f64; 3]; 3],
+    /// `H_thermal` mapping UUT `160x120` thermal -> Golden `160x120` thermal.
+    pub h_thermal: [[f64; 3]; 3],
+    /// UUT temperatures warped into Golden thermal coordinates (`NaN` outside FOV).
+    pub aligned_uut_temp_c: Vec<f32>,
+    /// Golden clean RGB cropped/resampled to thermal FOV (`640x480`).
+    pub golden_fov_rgb: RgbImage,
+    /// UUT clean RGB warped into Golden thermal FOV (`640x480`).
+    pub aligned_uut_fov_rgb: RgbImage,
+}
+
+/// Aligns `uut` to `golden` using RGB-driven RootSIFT + RANSAC homography and
+/// maps the radiometric thermal matrix using the FLIR PiP geometry.
+pub fn align_to_golden(
+    golden: &ThermalFrame,
+    uut: &ThermalFrame,
+    profile: &BoardProfile,
+    mode_override: Option<AlignmentMode>,
+) -> Result<AlignmentResult, CoreError> {
+    let mode = mode_override.unwrap_or(profile.alignment_mode);
+
+    let g_gray = stretch_contrast_gray(&DynamicImage::ImageRgb8(golden.visual_rgb.clone()).to_luma8());
+    let u_gray = stretch_contrast_gray(&DynamicImage::ImageRgb8(uut.visual_rgb.clone()).to_luma8());
+
+    let g_arr = luma_to_array2(&g_gray);
+    let u_arr = luma_to_array2(&u_gray);
+
+    let mut g_feats = extract_sift_features_with_kind(&g_arr, 4, 3, 0.025, false, DescriptorKind::RootSift);
+    let mut u_feats = extract_sift_features_with_kind(&u_arr, 4, 3, 0.025, false, DescriptorKind::RootSift);
+
+    cap_features(&mut g_feats, 1800);
+    cap_features(&mut u_feats, 1800);
+
+    if g_feats.len() < 12 || u_feats.len() < 12 {
+        return Err(CoreError::AlignmentFailed(format!(
+            "insufficient SIFT features (golden={}, uut={})",
+            g_feats.len(),
+            u_feats.len()
+        )));
+    }
+
+    // Match UUT (query) -> Golden (target)
+    let mut matches = match_descriptors_with_options(
+        &u_feats,
+        &g_feats,
+        MatchOptions {
+            ratio: 0.75,
+            mutual: true,
+        },
+    );
+    if matches.len() < 16 {
+        matches = match_descriptors_with_options(
+            &u_feats,
+            &g_feats,
+            MatchOptions {
+                ratio: 0.80,
+                mutual: false,
+            },
+        );
+    }
+
+    let raw_matches = matches.len();
+    if raw_matches < 8 {
+        return Err(CoreError::AlignmentFailed(format!(
+            "too few descriptor matches ({raw_matches})"
+        )));
+    }
+
+    let (inlier_matches, h_opt) = estimate_homography_ransac(&matches, 4.0);
+    let h_2d: Homography2D = h_opt.ok_or_else(|| {
+        CoreError::AlignmentFailed("RANSAC failed to find a planar homography".into())
+    })?;
+    let h_rgb = to_f64_mat(&h_2d.matrix);
+
+    let inliers = inlier_matches.len();
+    let inlier_ratio = inliers as f32 / raw_matches.max(1) as f32;
+    let mean_reproj_err_px = compute_mean_reproj_err(&inlier_matches, &h_rgb);
+
+    let (scale_factor, rotation_deg, center_shift_px, dx, dy) =
+        homography_diagnostics(&h_rgb, uut.visual_rgb.width() as f64, uut.visual_rgb.height() as f64);
+
+    let (passed, confidence_score, guidance) = evaluate_quality(
+        mode,
+        inliers,
+        inlier_ratio,
+        mean_reproj_err_px,
+        scale_factor,
+        rotation_deg,
+        center_shift_px,
+        dx,
+        dy,
+    );
+
+    let mut quality = AlignmentQuality {
+        mode,
+        raw_matches,
+        inliers,
+        inlier_ratio,
+        mean_reproj_err_px,
+        scale_factor,
+        rotation_deg,
+        center_shift_px,
+        thermal_polish_px: (0, 0),
+        confidence_score,
+        passed,
+        guidance,
+    };
+
+    // Map H_rgb into thermal pixel space via FLIR PiP affine matrices
+    let m_t2v_gold = build_t2v_matrix(golden, profile.parallax_offset);
+    let m_t2v_uut = build_t2v_matrix(uut, profile.parallax_offset);
+    let m_v2t_gold = invert_3x3(&m_t2v_gold).ok_or_else(|| {
+        CoreError::AlignmentFailed("degenerate golden PiP transform".into())
+    })?;
+    let mut h_thermal = mat3_mul(&m_v2t_gold, &mat3_mul(&h_rgb, &m_t2v_uut));
+
+    let fov_w = golden.visual_rgb.width();
+    let fov_h = golden.visual_rgb.height();
+    let golden_fov_rgb = golden.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
+    let uut_fov_rgb = uut.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
+
+    // Keep visual RGB warped by pure RGB homography so optical features stay pixel-locked
+    let sx = fov_w as f64 / golden.thermal_width as f64;
+    let sy = fov_h as f64 / golden.thermal_height as f64;
+    let s_up = [[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]];
+    let s_dn = [[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]];
+    let h_fov_rgb = mat3_mul(&s_up, &mat3_mul(&h_thermal, &s_dn));
+    let aligned_uut_fov_rgb = warp_rgb_backward(&uut_fov_rgb, fov_w, fov_h, &h_fov_rgb)?;
+
+    // Stage 1 thermal warp, followed by Stage 2 robust truncated-L1 thermal translation polish (±3 px)
+    let initial_temp = warp_thermal_backward(
+        &uut.temp_c,
+        uut.thermal_width,
+        uut.thermal_height,
+        golden.thermal_width,
+        golden.thermal_height,
+        &h_thermal,
+    )?;
+
+    let (polish_dx, polish_dy) = polish_thermal_translation(
+        &golden.temp_c,
+        &initial_temp,
+        golden.thermal_width,
+        golden.thermal_height,
+        &profile.board_roi,
+    );
+    quality.thermal_polish_px = (polish_dx, polish_dy);
+
+    let aligned_uut_temp_c = if polish_dx != 0 || polish_dy != 0 {
+        let t_shift = [
+            [1.0, 0.0, polish_dx as f64],
+            [0.0, 1.0, polish_dy as f64],
+            [0.0, 0.0, 1.0],
+        ];
+        h_thermal = mat3_mul(&t_shift, &h_thermal);
+        warp_thermal_backward(
+            &uut.temp_c,
+            uut.thermal_width,
+            uut.thermal_height,
+            golden.thermal_width,
+            golden.thermal_height,
+            &h_thermal,
+        )?
+    } else {
+        initial_temp
+    };
+
+    Ok(AlignmentResult {
+        quality,
+        h_rgb,
+        h_thermal,
+        aligned_uut_temp_c,
+        golden_fov_rgb,
+        aligned_uut_fov_rgb,
+    })
+}
+
+fn cap_features(feats: &mut Vec<SiftFeature>, max_count: usize) {
+    if feats.len() > max_count {
+        feats.sort_by(|a, b| b.response.total_cmp(&a.response));
+        feats.truncate(max_count);
+    }
+}
+
+/// Percentile contrast normalization (2%..98%) to boost keypoint repeatability.
+fn stretch_contrast_gray(gray: &GrayImage) -> GrayImage {
+    let raw = gray.as_raw();
+    if raw.is_empty() {
+        return gray.clone();
+    }
+    let mut hist = [0usize; 256];
+    for &p in raw {
+        hist[p as usize] += 1;
+    }
+    let total = raw.len();
+    let lo_target = (total as f64 * 0.02) as usize;
+    let hi_target = (total as f64 * 0.98) as usize;
+
+    let mut acc = 0usize;
+    let mut lo = 0u8;
+    for (i, &c) in hist.iter().enumerate() {
+        acc += c;
+        if acc >= lo_target {
+            lo = i as u8;
+            break;
+        }
+    }
+    acc = 0;
+    let mut hi = 255u8;
+    for (i, &c) in hist.iter().enumerate() {
+        acc += c;
+        if acc >= hi_target {
+            hi = i as u8;
+            break;
+        }
+    }
+    if hi <= lo + 8 {
+        return gray.clone();
+    }
+    let span = (hi - lo) as f32;
+    let mut out = gray.clone();
+    for px in out.as_mut() {
+        let v = ((*px as f32 - lo as f32) / span * 255.0).clamp(0.0, 255.0);
+        *px = v as u8;
+    }
+    out
+}
+
+fn build_t2v_matrix(frame: &ThermalFrame, parallax_offset: (f32, f32)) -> [[f64; 3]; 3] {
+    let (tx0, ty0, tw, th) = frame.thermal_fov_in_vis(parallax_offset);
+    let sx = tw / frame.thermal_width as f64;
+    let sy = th / frame.thermal_height as f64;
+    [[sx, 0.0, tx0], [0.0, sy, ty0], [0.0, 0.0, 1.0]]
+}
+
+fn to_f64_mat(m: &[[f32; 3]; 3]) -> [[f64; 3]; 3] {
+    [
+        [m[0][0] as f64, m[0][1] as f64, m[0][2] as f64],
+        [m[1][0] as f64, m[1][1] as f64, m[1][2] as f64],
+        [m[2][0] as f64, m[2][1] as f64, m[2][2] as f64],
+    ]
+}
+
+fn project_pt(h: &[[f64; 3]; 3], x: f64, y: f64) -> Option<(f64, f64)> {
+    let w = h[2][0] * x + h[2][1] * y + h[2][2];
+    if w.abs() < 1e-9 {
+        return None;
+    }
+    let px = (h[0][0] * x + h[0][1] * y + h[0][2]) / w;
+    let py = (h[1][0] * x + h[1][1] * y + h[1][2]) / w;
+    Some((px, py))
+}
+
+fn compute_mean_reproj_err(inliers: &[FeatureMatch], h: &[[f64; 3]; 3]) -> f32 {
+    if inliers.is_empty() {
+        return f32::INFINITY;
+    }
+    let mut sum = 0.0f64;
+    let mut cnt = 0usize;
+    for m in inliers {
+        if let Some((px, py)) = project_pt(h, m.query_point.0 as f64, m.query_point.1 as f64) {
+            let dx = px - m.target_point.0 as f64;
+            let dy = py - m.target_point.1 as f64;
+            sum += (dx * dx + dy * dy).sqrt();
+            cnt += 1;
+        }
+    }
+    if cnt == 0 {
+        f32::INFINITY
+    } else {
+        (sum / cnt as f64) as f32
+    }
+}
+
+fn homography_diagnostics(h: &[[f64; 3]; 3], w: f64, h_img: f64) -> (f32, f32, f32, f32, f32) {
+    let norm = if h[2][2].abs() > 1e-9 { h[2][2] } else { 1.0 };
+    let a = h[0][0] / norm;
+    let b = h[0][1] / norm;
+    let c = h[1][0] / norm;
+    let d = h[1][1] / norm;
+    let det = (a * d - b * c).abs();
+    let scale = det.sqrt() as f32;
+    let rot_deg = c.atan2(a).to_degrees() as f32;
+
+    let cx = w * 0.5;
+    let cy = h_img * 0.5;
+    let (dx, dy) = match project_pt(h, cx, cy) {
+        Some((px, py)) => ((px - cx) as f32, (py - cy) as f32),
+        None => (999.0, 999.0),
+    };
+    let shift = (dx * dx + dy * dy).sqrt();
+    (scale, rot_deg, shift, dx, dy)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_quality(
+    mode: AlignmentMode,
+    inliers: usize,
+    inlier_ratio: f32,
+    reproj_err: f32,
+    scale: f32,
+    rot_deg: f32,
+    shift_px: f32,
+    dx: f32,
+    dy: f32,
+) -> (bool, f32, Vec<String>) {
+    let mut guidance = Vec::new();
+    let (max_err, min_scale, max_scale, max_shift, max_rot) = match mode {
+        AlignmentMode::Fixed => (2.0, 0.94, 1.06, 45.0, 5.0),
+        AlignmentMode::Handheld => (2.5, 0.85, 1.18, 120.0, 12.0),
+    };
+
+    if inliers < 12 {
+        guidance.push(format!("Low feature lock ({inliers} inliers; need >= 12)"));
+    }
+    if reproj_err > max_err {
+        guidance.push(format!("High reprojection error ({reproj_err:.2} px)"));
+    }
+    if scale < min_scale {
+        let pct = ((1.0 - scale) * 100.0).round();
+        guidance.push(format!("Move closer (~{pct:.0}%) to lock parallax"));
+    } else if scale > max_scale {
+        let pct = ((scale - 1.0) * 100.0).round();
+        guidance.push(format!("Move farther (~{pct:.0}%) to lock parallax"));
+    }
+    if shift_px > max_shift {
+        if dx.abs() > dy.abs() {
+            guidance.push(if dx > 0.0 {
+                "Shift board/camera left".into()
+            } else {
+                "Shift board/camera right".into()
+            });
+        } else {
+            guidance.push(if dy > 0.0 {
+                "Shift board/camera up".into()
+            } else {
+                "Shift board/camera down".into()
+            });
+        }
+    }
+    if rot_deg.abs() > max_rot {
+        guidance.push(format!("Rotate board by {:.1}°", -rot_deg));
+    }
+
+    let passed = guidance.is_empty();
+    if passed {
+        guidance.push("Alignment locked".into());
+    }
+
+    // Confidence 0..100
+    let inlier_pts = (inliers as f32 / 40.0).min(1.0) * 40.0;
+    let ratio_pts = (inlier_ratio / 0.7).min(1.0) * 20.0;
+    let err_pts = (1.0 - (reproj_err / 4.0).min(1.0)) * 25.0;
+    let scale_pts = (1.0 - ((scale - 1.0).abs() / 0.2).min(1.0)) * 15.0;
+    let confidence = (inlier_pts + ratio_pts + err_pts + scale_pts).clamp(0.0, 100.0);
+
+    (passed, confidence, guidance)
+}
+
+fn warp_thermal_backward(
+    src: &[f32],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+    h_src_to_dst: &[[f64; 3]; 3],
+) -> Result<Vec<f32>, CoreError> {
+    let h_inv = invert_3x3(h_src_to_dst)
+        .ok_or_else(|| CoreError::AlignmentFailed("singular thermal homography".into()))?;
+    let mut out = vec![f32::NAN; dst_w * dst_h];
+    for y in 0..dst_h {
+        for x in 0..dst_w {
+            if let Some((sx, sy)) = project_pt(&h_inv, x as f64, y as f64) {
+                let x0 = sx.floor() as isize;
+                let y0 = sy.floor() as isize;
+                if x0 >= 0
+                    && y0 >= 0
+                    && (x0 + 1) < src_w as isize
+                    && (y0 + 1) < src_h as isize
+                {
+                    let fx = sx - x0 as f64;
+                    let fy = sy - y0 as f64;
+                    let ux = x0 as usize;
+                    let uy = y0 as usize;
+                    let v00 = src[uy * src_w + ux] as f64;
+                    let v10 = src[uy * src_w + ux + 1] as f64;
+                    let v01 = src[(uy + 1) * src_w + ux] as f64;
+                    let v11 = src[(uy + 1) * src_w + ux + 1] as f64;
+                    if v00.is_finite() && v10.is_finite() && v01.is_finite() && v11.is_finite() {
+                        let top = v00 * (1.0 - fx) + v10 * fx;
+                        let bot = v01 * (1.0 - fx) + v11 * fx;
+                        out[y * dst_w + x] = (top * (1.0 - fy) + bot * fy) as f32;
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn warp_rgb_backward(
+    src: &RgbImage,
+    dst_w: u32,
+    dst_h: u32,
+    h_src_to_dst: &[[f64; 3]; 3],
+) -> Result<RgbImage, CoreError> {
+    let h_inv = invert_3x3(h_src_to_dst)
+        .ok_or_else(|| CoreError::AlignmentFailed("singular RGB homography".into()))?;
+    let mut out = RgbImage::new(dst_w, dst_h);
+    for y in 0..dst_h {
+        for x in 0..dst_w {
+            if let Some((sx, sy)) = project_pt(&h_inv, x as f64, y as f64)
+                && sx >= 0.0
+                && sy >= 0.0
+                && sx < (src.width() - 1) as f64
+                && sy < (src.height() - 1) as f64
+            {
+                out.put_pixel(x, y, sample_rgb_bilinear(src, sx, sy));
+                continue;
+            }
+            out.put_pixel(x, y, Rgb([12, 12, 16]));
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn mat3_mul(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut out = [[0.0f64; 3]; 3];
+    for r in 0..3 {
+        for c in 0..3 {
+            out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c];
+        }
+    }
+    out
+}
+
+pub(crate) fn invert_3x3(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
+    let c01 = -(m[1][0] * m[2][2] - m[1][2] * m[2][0]);
+    let c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+    let c10 = -(m[0][1] * m[2][2] - m[0][2] * m[2][1]);
+    let c11 = m[0][0] * m[2][2] - m[0][2] * m[2][0];
+    let c12 = -(m[0][0] * m[2][1] - m[0][1] * m[2][0]);
+    let c20 = m[0][1] * m[1][2] - m[0][2] * m[1][1];
+    let c21 = -(m[0][0] * m[1][2] - m[0][2] * m[1][0]);
+    let c22 = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+
+    let det = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    Some([
+        [c00 * inv, c10 * inv, c20 * inv],
+        [c01 * inv, c11 * inv, c21 * inv],
+        [c02 * inv, c12 * inv, c22 * inv],
+    ])
+}
+
+/// Stage-2 robust truncated-L1 translation polish (`±3 px`) to cancel close-range
+/// handheld parallax / shutter-skew between the IR and RGB sensors.
+fn polish_thermal_translation(
+    gold: &[f32],
+    uut: &[f32],
+    w: usize,
+    h: usize,
+    roi: &RectNorm,
+) -> (i32, i32) {
+    let x0 = ((roi.x * w as f32).floor() as isize).clamp(0, w as isize - 1);
+    let y0 = ((roi.y * h as f32).floor() as isize).clamp(0, h as isize - 1);
+    let x1 = (((roi.x + roi.w) * w as f32).ceil() as isize).clamp(0, w as isize);
+    let y1 = (((roi.y + roi.h) * h as f32).ceil() as isize).clamp(0, h as isize);
+
+    let mut best_score = f32::INFINITY;
+    let mut best = (0i32, 0i32);
+    let mut diffs = Vec::with_capacity(((x1 - x0) * (y1 - y0)) as usize);
+
+    for dy in -3isize..=3 {
+        for dx in -3isize..=3 {
+            diffs.clear();
+            for y in y0..y1 {
+                let sy = y - dy;
+                if sy < 0 || sy >= h as isize {
+                    continue;
+                }
+                for x in x0..x1 {
+                    let sx = x - dx;
+                    if sx < 0 || sx >= w as isize {
+                        continue;
+                    }
+                    let gv = gold[y as usize * w + x as usize];
+                    let uv = uut[sy as usize * w + sx as usize];
+                    if gv.is_finite() && uv.is_finite() {
+                        diffs.push(uv - gv);
+                    }
+                }
+            }
+            if diffs.len() < 100 {
+                continue;
+            }
+            diffs.sort_by(|a, b| a.total_cmp(b));
+            let med = diffs[diffs.len() / 2];
+            let sum_trunc: f32 = diffs
+                .iter()
+                .map(|&d| (d - med).abs().min(2.5))
+                .sum();
+            let score = sum_trunc / diffs.len() as f32 + 0.02 * (dx.abs() + dy.abs()) as f32;
+            if score < best_score {
+                best_score = score;
+                best = (dx as i32, dy as i32);
+            }
+        }
+    }
+    best
+}
+
+// Keep Array2 referenced cleanly if needed by callers
+#[allow(dead_code)]
+fn _check_array2(_a: &Array2<f32>) {}
+
+/// Live-frame alignment score and tracked Golden ROI polygon in normalized `0..1` coordinates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveAlignmentScore {
+    pub quality: AlignmentQuality,
+    /// Golden `board_roi` corners projected into the live frame (`[TL, TR, BR, BL]`).
+    pub board_quad_norm: Option<[(f32, f32); 4]>,
+}
+
+/// Aligns `uut` to `golden` using 4 user-clicked normalized `(0..1)` points in thermal-FOV space.
+pub fn align_with_manual_points(
+    golden: &ThermalFrame,
+    uut: &ThermalFrame,
+    profile: &BoardProfile,
+    uut_pts_norm: [(f32, f32); 4],
+    gold_pts_norm: [(f32, f32); 4],
+) -> Result<AlignmentResult, CoreError> {
+    let fov_w = golden.visual_rgb.width() as f64;
+    let fov_h = golden.visual_rgb.height() as f64;
+
+    let mut src_px = [(0.0f64, 0.0f64); 4];
+    let mut dst_px = [(0.0f64, 0.0f64); 4];
+    for i in 0..4 {
+        src_px[i] = (
+            uut_pts_norm[i].0 as f64 * fov_w,
+            uut_pts_norm[i].1 as f64 * fov_h,
+        );
+        dst_px[i] = (
+            gold_pts_norm[i].0 as f64 * fov_w,
+            gold_pts_norm[i].1 as f64 * fov_h,
+        );
+    }
+
+    let h_fov_rgb = solve_homography_4pt(&src_px, &dst_px).ok_or_else(|| {
+        CoreError::AlignmentFailed(
+            "manual points are collinear or degenerate — pick 4 distinct corners".into(),
+        )
+    })?;
+
+    let sx = fov_w / golden.thermal_width as f64;
+    let sy = fov_h / golden.thermal_height as f64;
+    let s_up = [[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]];
+    let s_dn = [[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]];
+    let mut h_thermal = mat3_mul(&s_dn, &mat3_mul(&h_fov_rgb, &s_up));
+
+    let golden_fov_rgb = golden.extract_thermal_fov_rgb(
+        profile.parallax_offset,
+        golden.visual_rgb.width(),
+        golden.visual_rgb.height(),
+    );
+    let uut_fov_rgb = uut.extract_thermal_fov_rgb(
+        profile.parallax_offset,
+        golden.visual_rgb.width(),
+        golden.visual_rgb.height(),
+    );
+    let aligned_uut_fov_rgb = warp_rgb_backward(
+        &uut_fov_rgb,
+        golden.visual_rgb.width(),
+        golden.visual_rgb.height(),
+        &h_fov_rgb,
+    )?;
+
+    let initial_temp = warp_thermal_backward(
+        &uut.temp_c,
+        uut.thermal_width,
+        uut.thermal_height,
+        golden.thermal_width,
+        golden.thermal_height,
+        &h_thermal,
+    )?;
+    let (polish_dx, polish_dy) = polish_thermal_translation(
+        &golden.temp_c,
+        &initial_temp,
+        golden.thermal_width,
+        golden.thermal_height,
+        &profile.board_roi,
+    );
+
+    let aligned_uut_temp_c = if polish_dx != 0 || polish_dy != 0 {
+        let t_shift = [
+            [1.0, 0.0, polish_dx as f64],
+            [0.0, 1.0, polish_dy as f64],
+            [0.0, 0.0, 1.0],
+        ];
+        h_thermal = mat3_mul(&t_shift, &h_thermal);
+        warp_thermal_backward(
+            &uut.temp_c,
+            uut.thermal_width,
+            uut.thermal_height,
+            golden.thermal_width,
+            golden.thermal_height,
+            &h_thermal,
+        )?
+    } else {
+        initial_temp
+    };
+
+    let (scale_factor, rotation_deg, center_shift_px, _, _) =
+        homography_diagnostics(&h_fov_rgb, fov_w, fov_h);
+
+    let quality = AlignmentQuality {
+        mode: profile.alignment_mode,
+        raw_matches: 4,
+        inliers: 4,
+        inlier_ratio: 1.0,
+        mean_reproj_err_px: 0.0,
+        scale_factor,
+        rotation_deg,
+        center_shift_px,
+        thermal_polish_px: (polish_dx, polish_dy),
+        confidence_score: 100.0,
+        passed: true,
+        guidance: vec!["Manual 4-point alignment applied".into()],
+    };
+
+    Ok(AlignmentResult {
+        quality,
+        h_rgb: h_fov_rgb,
+        h_thermal,
+        aligned_uut_temp_c,
+        golden_fov_rgb,
+        aligned_uut_fov_rgb,
+    })
+}
+
+/// Scores a live camera JPEG/PNG frame against `golden` for real-time alignment coaching.
+pub fn score_live_frame(
+    golden: &ThermalFrame,
+    live_image_bytes: &[u8],
+    profile: &BoardProfile,
+    mode: AlignmentMode,
+) -> Result<LiveAlignmentScore, CoreError> {
+    let live_rgb = image::load_from_memory(live_image_bytes)?.to_rgb8();
+    let live_w = live_rgb.width() as f64;
+    let live_h = live_rgb.height() as f64;
+
+    let gold_fov = golden.extract_thermal_fov_rgb(
+        profile.parallax_offset,
+        golden.visual_rgb.width(),
+        golden.visual_rgb.height(),
+    );
+    let g_gray = stretch_contrast_gray(&DynamicImage::ImageRgb8(gold_fov.clone()).to_luma8());
+    let l_gray = stretch_contrast_gray(&DynamicImage::ImageRgb8(live_rgb).to_luma8());
+
+    let mut g_feats = extract_sift_features_with_kind(
+        &luma_to_array2(&g_gray),
+        3,
+        3,
+        0.03,
+        false,
+        DescriptorKind::RootSift,
+    );
+    let mut l_feats = extract_sift_features_with_kind(
+        &luma_to_array2(&l_gray),
+        3,
+        3,
+        0.03,
+        false,
+        DescriptorKind::RootSift,
+    );
+    cap_features(&mut g_feats, 700);
+    cap_features(&mut l_feats, 700);
+
+    let fallback = |msg: &str| LiveAlignmentScore {
+        quality: AlignmentQuality {
+            mode,
+            raw_matches: 0,
+            inliers: 0,
+            inlier_ratio: 0.0,
+            mean_reproj_err_px: 99.0,
+            scale_factor: 1.0,
+            rotation_deg: 0.0,
+            center_shift_px: 0.0,
+            thermal_polish_px: (0, 0),
+            confidence_score: 0.0,
+            passed: false,
+            guidance: vec![msg.into()],
+        },
+        board_quad_norm: None,
+    };
+
+    if g_feats.len() < 8 || l_feats.len() < 8 {
+        return Ok(fallback("Align board inside frame — searching features..."));
+    }
+
+    let mut matches = match_descriptors_with_options(
+        &l_feats,
+        &g_feats,
+        MatchOptions {
+            ratio: 0.75,
+            mutual: true,
+        },
+    );
+    if matches.len() < 12 {
+        matches = match_descriptors_with_options(
+            &l_feats,
+            &g_feats,
+            MatchOptions {
+                ratio: 0.80,
+                mutual: false,
+            },
+        );
+    }
+
+    let raw_matches = matches.len();
+    if raw_matches < 8 {
+        return Ok(fallback("Align board inside frame — low feature overlap"));
+    }
+
+    let (inlier_matches, h_opt) = estimate_homography_ransac(&matches, 4.5);
+    let Some(h_2d) = h_opt else {
+        return Ok(fallback("Hold steady — estimating board pose..."));
+    };
+    let h = to_f64_mat(&h_2d.matrix);
+    let inliers = inlier_matches.len();
+    let inlier_ratio = inliers as f32 / raw_matches.max(1) as f32;
+    let mean_reproj_err_px = compute_mean_reproj_err(&inlier_matches, &h);
+    let (scale_factor, rotation_deg, center_shift_px, dx, dy) =
+        homography_diagnostics(&h, live_w, live_h);
+    let (passed, confidence_score, guidance) = evaluate_quality(
+        mode,
+        inliers,
+        inlier_ratio,
+        mean_reproj_err_px,
+        scale_factor,
+        rotation_deg,
+        center_shift_px,
+        dx,
+        dy,
+    );
+
+    // Project Golden board_roi corners into live frame normalized coordinates
+    let board_quad_norm = invert_3x3(&h).and_then(|h_inv| {
+        let gw = gold_fov.width() as f64;
+        let gh = gold_fov.height() as f64;
+        let r = &profile.board_roi;
+        let corners = [
+            (r.x as f64 * gw, r.y as f64 * gh),
+            ((r.x + r.w) as f64 * gw, r.y as f64 * gh),
+            ((r.x + r.w) as f64 * gw, (r.y + r.h) as f64 * gh),
+            (r.x as f64 * gw, (r.y + r.h) as f64 * gh),
+        ];
+        let mut out = [(0.0f32, 0.0f32); 4];
+        for (i, &(cx, cy)) in corners.iter().enumerate() {
+            let (lx, ly) = project_pt(&h_inv, cx, cy)?;
+            out[i] = ((lx / live_w) as f32, (ly / live_h) as f32);
+        }
+        Some(out)
+    });
+
+    Ok(LiveAlignmentScore {
+        quality: AlignmentQuality {
+            mode,
+            raw_matches,
+            inliers,
+            inlier_ratio,
+            mean_reproj_err_px,
+            scale_factor,
+            rotation_deg,
+            center_shift_px,
+            thermal_polish_px: (0, 0),
+            confidence_score,
+            passed,
+            guidance,
+        },
+        board_quad_norm,
+    })
+}
+
+/// Solves a 3x3 planar homography mapping `src[i] -> dst[i]` from 4 point pairs.
+fn solve_homography_4pt(src: &[(f64, f64); 4], dst: &[(f64, f64); 4]) -> Option<[[f64; 3]; 3]> {
+    let mut a = [[0.0f64; 9]; 8];
+    for i in 0..4 {
+        let (x, y) = src[i];
+        let (u, v) = dst[i];
+        a[2 * i] = [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, u];
+        a[2 * i + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v];
+    }
+
+    // Gaussian elimination with partial pivoting on 8x8 system
+    for col in 0..8 {
+        let mut pivot_row = col;
+        let mut max_val = a[col][col].abs();
+        for (r, row_arr) in a.iter().enumerate().skip(col + 1) {
+            if row_arr[col].abs() > max_val {
+                max_val = row_arr[col].abs();
+                pivot_row = r;
+            }
+        }
+        if max_val < 1e-10 {
+            return None;
+        }
+        if pivot_row != col {
+            a.swap(col, pivot_row);
+        }
+        let piv = a[col][col];
+        for val in &mut a[col][col..9] {
+            *val /= piv;
+        }
+        for r in 0..8 {
+            if r == col {
+                continue;
+            }
+            let factor = a[r][col];
+            for c in col..9 {
+                a[r][c] -= factor * a[col][c];
+            }
+        }
+    }
+
+    let h = [
+        [a[0][8], a[1][8], a[2][8]],
+        [a[3][8], a[4][8], a[5][8]],
+        [a[6][8], a[7][8], 1.0],
+    ];
+    invert_3x3(&h)?;
+    Some(h)
+}

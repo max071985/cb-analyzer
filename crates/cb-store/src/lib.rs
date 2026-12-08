@@ -1,0 +1,366 @@
+//! Local-first SQLite + blob persistence for Board Profiles, Golden baselines,
+//! inspection history, and portable `.cbprofile` bundles.
+
+#![forbid(unsafe_code)]
+
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use cb_core::flir::decode_flir_rjpeg_bytes;
+use cb_core::{
+    AlignmentMode, AnalysisReport, BoardProfile, BoardSide, CoreError, ThermalFrame,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("SQLite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("core error: {0}")]
+    Core(#[from] CoreError),
+
+    #[error("base64 decode error: {0}")]
+    Base64(#[from] base64::DecodeError),
+
+    #[error("not found: {0}")]
+    NotFound(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileRecord {
+    pub profile: BoardProfile,
+    pub golden_front_file: Option<String>,
+    pub golden_back_file: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InspectionRecord {
+    pub id: String,
+    pub profile_id: String,
+    pub side: BoardSide,
+    pub mode: AlignmentMode,
+    pub uut_file: String,
+    pub report: AnalysisReport,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileBundle {
+    pub version: u32,
+    pub profile: BoardProfile,
+    pub golden_front_b64: Option<String>,
+    pub golden_back_b64: Option<String>,
+}
+
+pub struct Store {
+    conn: Connection,
+    blobs_dir: PathBuf,
+}
+
+impl Store {
+    pub fn open(data_dir: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let dir = data_dir.as_ref();
+        std::fs::create_dir_all(dir)?;
+        let blobs_dir = dir.join("blobs");
+        std::fs::create_dir_all(&blobs_dir)?;
+
+        let conn = Connection::open(dir.join("cb_analyzer.db"))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS profiles (
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL,
+               revision TEXT NOT NULL,
+               profile_json TEXT NOT NULL,
+               golden_front_blob TEXT,
+               golden_back_blob TEXT,
+               created_at TEXT NOT NULL,
+               updated_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS inspections (
+               id TEXT PRIMARY KEY,
+               profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+               side TEXT NOT NULL,
+               mode TEXT NOT NULL,
+               uut_blob TEXT NOT NULL,
+               report_json TEXT NOT NULL,
+               created_at TEXT NOT NULL
+             );",
+        )?;
+
+        Ok(Self { conn, blobs_dir })
+    }
+
+    pub fn blobs_dir(&self) -> &Path {
+        &self.blobs_dir
+    }
+
+    pub fn list_profiles(&self) -> Result<Vec<ProfileRecord>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT profile_json, golden_front_blob, golden_back_blob, created_at, updated_at
+             FROM profiles ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (json, gf, gb, created_at, updated_at) = r?;
+            let profile: BoardProfile = serde_json::from_str(&json)?;
+            out.push(ProfileRecord {
+                profile,
+                golden_front_file: gf,
+                golden_back_file: gb,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn get_profile(&self, id: &str) -> Result<ProfileRecord, StoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT profile_json, golden_front_blob, golden_back_blob, created_at, updated_at
+                 FROM profiles WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (json, gf, gb, created_at, updated_at) =
+            row.ok_or_else(|| StoreError::NotFound(format!("profile {id}")))?;
+        Ok(ProfileRecord {
+            profile: serde_json::from_str(&json)?,
+            golden_front_file: gf,
+            golden_back_file: gb,
+            created_at,
+            updated_at,
+        })
+    }
+
+    pub fn upsert_profile(&self, profile: &BoardProfile) -> Result<ProfileRecord, StoreError> {
+        profile.validate()?;
+        let now = now_iso();
+        let json = serde_json::to_string(profile)?;
+        let existing = self
+            .conn
+            .query_row(
+                "SELECT created_at FROM profiles WHERE id = ?1",
+                params![profile.id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+
+        if existing.is_some() {
+            self.conn.execute(
+                "UPDATE profiles SET name = ?2, revision = ?3, profile_json = ?4, updated_at = ?5 WHERE id = ?1",
+                params![profile.id, profile.name, profile.revision, json, now],
+            )?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO profiles (id, name, revision, profile_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![profile.id, profile.name, profile.revision, json, now, now],
+            )?;
+        }
+        self.get_profile(&profile.id)
+    }
+
+    pub fn delete_profile(&self, id: &str) -> Result<(), StoreError> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM profiles WHERE id = ?1", params![id])?;
+        if affected == 0 {
+            return Err(StoreError::NotFound(format!("profile {id}")));
+        }
+        Ok(())
+    }
+
+    pub fn set_golden_rjpeg(
+        &self,
+        profile_id: &str,
+        side: BoardSide,
+        rjpeg_bytes: &[u8],
+    ) -> Result<(ProfileRecord, ThermalFrame), StoreError> {
+        let rec = self.get_profile(profile_id)?;
+        let frame = decode_flir_rjpeg_bytes(
+            rjpeg_bytes,
+            format!("{profile_id}_{side:?}.jpg"),
+            rec.profile.emissivity_override,
+        )?;
+        let blob_name = format!("golden_{}_{}.jpg", profile_id, Uuid::new_v4());
+        std::fs::write(self.blobs_dir.join(&blob_name), rjpeg_bytes)?;
+        let now = now_iso();
+        let sql = match side {
+            BoardSide::Front => {
+                "UPDATE profiles SET golden_front_blob = ?2, updated_at = ?3 WHERE id = ?1"
+            }
+            BoardSide::Back => {
+                "UPDATE profiles SET golden_back_blob = ?2, updated_at = ?3 WHERE id = ?1"
+            }
+        };
+        self.conn.execute(sql, params![profile_id, blob_name, now])?;
+        Ok((self.get_profile(profile_id)?, frame))
+    }
+
+    pub fn load_golden_frame(
+        &self,
+        profile_id: &str,
+        side: BoardSide,
+    ) -> Result<ThermalFrame, StoreError> {
+        let rec = self.get_profile(profile_id)?;
+        let blob = match side {
+            BoardSide::Front => rec.golden_front_file,
+            BoardSide::Back => rec.golden_back_file,
+        }
+        .ok_or_else(|| StoreError::NotFound(format!("golden {side:?} for {profile_id}")))?;
+        let bytes = std::fs::read(self.blobs_dir.join(&blob))?;
+        let frame = decode_flir_rjpeg_bytes(&bytes, blob, rec.profile.emissivity_override)?;
+        Ok(frame)
+    }
+
+    pub fn save_inspection(
+        &self,
+        profile_id: &str,
+        side: BoardSide,
+        mode: AlignmentMode,
+        uut_bytes: &[u8],
+        report: &AnalysisReport,
+    ) -> Result<InspectionRecord, StoreError> {
+        let id = Uuid::new_v4().to_string();
+        let now = now_iso();
+        let blob_name = format!("uut_{id}.jpg");
+        std::fs::write(self.blobs_dir.join(&blob_name), uut_bytes)?;
+        let side_s = serde_json::to_string(&side)?;
+        let mode_s = serde_json::to_string(&mode)?;
+        let rep_s = serde_json::to_string(report)?;
+        self.conn.execute(
+            "INSERT INTO inspections (id, profile_id, side, mode, uut_blob, report_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, profile_id, side_s, mode_s, blob_name, rep_s, now],
+        )?;
+        Ok(InspectionRecord {
+            id,
+            profile_id: profile_id.to_string(),
+            side,
+            mode,
+            uut_file: blob_name,
+            report: report.clone(),
+            created_at: now,
+        })
+    }
+
+    pub fn list_inspections(
+        &self,
+        profile_id: &str,
+        limit: usize,
+    ) -> Result<Vec<InspectionRecord>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, profile_id, side, mode, uut_blob, report_json, created_at
+             FROM inspections WHERE profile_id = ?1 ORDER BY created_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![profile_id, limit as i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (id, pid, side_s, mode_s, uut_file, rep_s, created_at) = r?;
+            out.push(InspectionRecord {
+                id,
+                profile_id: pid,
+                side: serde_json::from_str(&side_s)?,
+                mode: serde_json::from_str(&mode_s)?,
+                uut_file,
+                report: serde_json::from_str(&rep_s)?,
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn export_profile_bundle(
+        &self,
+        profile_id: &str,
+        out_path: impl AsRef<Path>,
+    ) -> Result<(), StoreError> {
+        let rec = self.get_profile(profile_id)?;
+        let gf_b64 = match rec.golden_front_file {
+            Some(ref f) => Some(B64.encode(std::fs::read(self.blobs_dir.join(f))?)),
+            None => None,
+        };
+        let gb_b64 = match rec.golden_back_file {
+            Some(ref f) => Some(B64.encode(std::fs::read(self.blobs_dir.join(f))?)),
+            None => None,
+        };
+        let bundle = ProfileBundle {
+            version: 1,
+            profile: rec.profile,
+            golden_front_b64: gf_b64,
+            golden_back_b64: gb_b64,
+        };
+        std::fs::write(out_path, serde_json::to_string_pretty(&bundle)?)?;
+        Ok(())
+    }
+
+    pub fn import_profile_bundle(
+        &self,
+        bundle_path: impl AsRef<Path>,
+    ) -> Result<ProfileRecord, StoreError> {
+        let text = std::fs::read_to_string(bundle_path)?;
+        let bundle: ProfileBundle = serde_json::from_str(&text)?;
+        self.upsert_profile(&bundle.profile)?;
+        if let Some(ref b64) = bundle.golden_front_b64 {
+            let bytes = B64.decode(b64)?;
+            self.set_golden_rjpeg(&bundle.profile.id, BoardSide::Front, &bytes)?;
+        }
+        if let Some(ref b64) = bundle.golden_back_b64 {
+            let bytes = B64.decode(b64)?;
+            self.set_golden_rjpeg(&bundle.profile.id, BoardSide::Back, &bytes)?;
+        }
+        self.get_profile(&bundle.profile.id)
+    }
+}
+
+fn now_iso() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{secs}")
+}
