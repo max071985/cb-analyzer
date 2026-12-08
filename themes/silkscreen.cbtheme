@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "silkscreen",
+  "name": "Silkscreen",
+  "author": "CB Analyzer",
+  "version": "1.0.0",
+  "appearance": "light",
+  "colors": {
+    "background": "#f3efe3",
+    "surface": "#fbf9f2",
+    "raised": "#e7e1d0",
+    "border": "#cdc5ae",
+    "text": "#15140f",
+    "muted": "#5b5647",
+    "accent": "#1f1e17",
+    "onAccent": "#fbf9f2",
+    "hot": "#b3261e",
+    "cold": "#14589b",
+    "ok": "#2d6a35",
+    "warn": "#85550a",
+    "stage": "#e3dcc8"
+  },
+  "radius": 2
+}
