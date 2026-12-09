@@ -21,7 +21,7 @@ export const strings = defineStrings({
 
     // Camera problems, in plain words
     noCameraTitle: "No camera found",
-    noCameraHelp: "Plug in the FLIR C5 with its USB-C cable and turn it on. This page notices by itself.",
+    noCameraHelp: "Plug in your FLIR thermal camera with its USB cable and turn it on. This page notices by itself.",
     deniedTitle: "Camera access is blocked",
     deniedHelp: "Allow this app to use the camera in Windows Settings, under Privacy & security, Camera. Then press Start camera.",
     busyTitle: "The camera is in use",
@@ -76,7 +76,7 @@ export const strings = defineStrings({
     scoreError: (msg: string) => `Не удаётся проверить изображение с камеры. ${msg}`,
 
     noCameraTitle: "Камера не найдена",
-    noCameraHelp: "Подключите FLIR C5 кабелем USB-C и включите её. Список обновится сам.",
+    noCameraHelp: "Подключите тепловизор FLIR по USB и включите его. Список обновится сам.",
     deniedTitle: "Нет доступа к камере",
     deniedHelp: "Разрешите приложению использовать камеру: Параметры Windows, Конфиденциальность и защита, Камера. Затем нажмите «Запустить камеру».",
     busyTitle: "Камера занята",

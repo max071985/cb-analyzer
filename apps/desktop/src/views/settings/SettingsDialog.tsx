@@ -122,6 +122,14 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
     }
   };
 
+  const openManual = async () => {
+    try {
+      await api.openManual(locale);
+    } catch (e) {
+      toast.show({ tone: "error", message: `${s.manualFailed} ${messageOf(e)}` });
+    }
+  };
+
   const bench = builtinById("bench")!;
   const graphite = builtinById("graphite")!;
 
@@ -195,6 +203,11 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
               value={locale}
               onChange={setLocale}
             />
+          </section>
+
+          <section className={cx(styles.section, styles.language)}>
+            <h3 className={styles.heading}>{s.help}</h3>
+            <Button onClick={openManual}>{s.openManual}</Button>
           </section>
         </div>
       </Dialog>

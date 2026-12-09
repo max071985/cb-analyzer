@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CB Analyzer — User Manual &amp; Bench Tutorial</title>
+  <link rel="stylesheet" href="manual.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">CB</span>
+      <span>CB Analyzer</span>
+      <span class="pill">Offline Manual · v0.1</span>
+    </div>
+    <div class="top-actions">
+      <nav class="lang-switch" aria-label="Language">
+        <span class="active">English</span>
+        <a href="user-manual.ru.html">Русский</a>
+      </nav>
+      <button type="button" class="theme-btn" id="themeBtn">Dark theme</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="toc" aria-label="Contents">
+      <p class="toc-title">Contents</p>
+      <ol>
+        <li><a href="#philosophy">1. Design Philosophy</a></li>
+        <li><a href="#mechanics">2. How It Works</a></li>
+        <li><a href="#workspace">3. Workspace &amp; Quick Start</a></li>
+        <li><a href="#boards">4. Boards, References &amp; Zones</a></li>
+        <li><a href="#tutorial">5. Step-by-Step Inspection</a></li>
+        <li><a href="#manual-align">6. Align by Hand</a></li>
+        <li><a href="#live-aim">7. Live Camera Aiming</a></li>
+        <li><a href="#settings">8. Settings &amp; Themes</a></li>
+        <li><a href="#shortcuts">9. Keyboard Shortcuts</a></li>
+        <li><a href="#cli">10. CLI &amp; Troubleshooting</a></li>
+      </ol>
+    </aside>
+
+    <main class="doc">
+      <section class="hero">
+        <div class="hero-pills">
+          <span class="badge-hot">Hot faults: shorts &amp; overloads</span>
+          <span class="badge-cold">Cold faults: unpowered rails</span>
+          <span class="badge-ok">100% offline · FLIR C5</span>
+        </div>
+        <h1>CB Analyzer — User Manual &amp; Bench Tutorial</h1>
+        <p class="hero-lead">
+          A local-first diagnostic workbench for Windows that compares radiometric thermal captures of powered PCBs against known-good reference boards.
+        </p>
+        <div class="summary-grid">
+          <div class="summary-card">
+            <strong>True Radiometric °C</strong>
+            <p>Reads raw 16-bit FFF thermal data and clean 640×480 RGB directly from FLIR R-JPEGs.</p>
+          </div>
+          <div class="summary-card">
+            <strong>Parallax-Safe Matching</strong>
+            <p>Two-stage RGB + thermal alignment and a 3×3 spatial envelope eliminate false edge spikes.</p>
+          </div>
+          <div class="summary-card">
+            <strong>Built for the Bench</strong>
+            <p>One screen, neutral chrome, drag-and-drop workflow, folder watching, and EN/RU shortcuts.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="philosophy">
+        <h2>1. Design Philosophy</h2>
+        <p>The redesigned interface is built around one bench rule: <strong>the only strong colour on screen is heat.</strong></p>
+        <ul>
+          <li><strong>Single-screen workspace:</strong> The board image fills the stage while the top bar and findings panel stay neutral and quiet, so hot (red/orange) and cold (blue) anomalies stand out immediately.</li>
+          <li><strong>One primary action at a time:</strong> Controls appear only when relevant to the current step.</li>
+          <li><strong>Plain bench words:</strong> <em>Board</em> (profile), <em>Reference</em> (known-good capture), <em>Capture</em> (board under test), <em>Stand</em> / <em>Handheld</em> (shooting mode).</li>
+          <li><strong>100% offline &amp; local:</strong> All board profiles, reference captures, inspection history, and themes live locally on your PC.</li>
+          <li><strong>Bilingual EN / RU:</strong> Switch between English and Russian in <strong>Settings</strong>; keyboard shortcuts work regardless of active keyboard layout.</li>
+        </ul>
+      </section>
+
+      <section class="sec" id="mechanics">
+        <h2>2. How CB Analyzer Works (Core Mechanics)</h2>
+
+        <div class="diagram">
+          <svg viewBox="0 0 760 155" role="img" aria-label="Radiometric extraction, alignment, spatial envelope, and findings pipeline">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--muted)" />
+              </marker>
+            </defs>
+            <g fill="var(--bg)" stroke="var(--line)" stroke-width="1.5">
+              <rect x="10" y="20" width="155" height="112" rx="8" />
+              <rect x="202" y="20" width="165" height="112" rx="8" />
+              <rect x="404" y="20" width="165" height="112" rx="8" />
+              <rect x="606" y="20" width="144" height="112" rx="8" />
+            </g>
+            <g stroke="var(--muted)" stroke-width="1.8" marker-end="url(#arr)">
+              <line x1="165" y1="76" x2="198" y2="76" />
+              <line x1="367" y1="76" x2="400" y2="76" />
+              <line x1="569" y1="76" x2="602" y2="76" />
+            </g>
+            <g font-family="var(--font)" fill="var(--text)" text-anchor="middle">
+              <text x="87" y="45" font-size="13" font-weight="600">1. FLIR R-JPEG</text>
+              <text x="87" y="68" font-size="11.5" fill="var(--muted)">APP1 FLIR\0 FFF</text>
+              <text x="87" y="87" font-size="11.5" fill="var(--muted)">160×120 16-bit → °C</text>
+              <text x="87" y="106" font-size="11.5" fill="var(--muted)">Clean 640×480 RGB</text>
+
+              <text x="284" y="45" font-size="13" font-weight="600">2. 2-Stage Align</text>
+              <text x="284" y="68" font-size="11.5" fill="var(--muted)">RootSIFT + RANSAC</text>
+              <text x="284" y="87" font-size="11.5" fill="var(--muted)">PiPInfo IR mapping</text>
+              <text x="284" y="106" font-size="11.5" fill="var(--muted)">±3 px thermal polish</text>
+
+              <text x="486" y="45" font-size="13" font-weight="600">3. 3×3 Envelope</text>
+              <text x="486" y="68" font-size="11.5" fill="var(--muted)">[g_min, g_max] tolerance</text>
+              <text x="486" y="87" font-size="11.5" fill="var(--muted)">Ambient median_delta</text>
+              <text x="486" y="106" font-size="11.5" fill="var(--muted)">8-connected blobs</text>
+
+              <text x="678" y="45" font-size="13" font-weight="600">4. Findings</text>
+              <text x="678" y="68" font-size="11.5" fill="var(--hot)">Hot / Cold suspects</text>
+              <text x="678" y="87" font-size="11.5" fill="var(--muted)">Zone names &amp; hints</text>
+              <text x="678" y="106" font-size="11.5" fill="var(--cold)">Front/Back link</text>
+            </g>
+          </svg>
+          <div class="diagram-cap">End-to-end radiometric inspection pipeline inside CB Analyzer.</div>
+        </div>
+
+        <h3>2.1 Why Radiometric FFF Extraction Is Mandatory</h3>
+        <p>When a <strong>Teledyne FLIR C5</strong> saves an image (<code>FLIRxxxx.jpg</code>), the visible preview on the camera screen is auto-ranged, lossy, and covered with HUD overlays. CB Analyzer ignores that preview and decodes the embedded <strong>APP1 <code>FLIR\0</code> FFF</strong> container directly:</p>
+        <ul>
+          <li><strong>Raw 16-bit thermal frame (<code>160×120</code>):</strong> Converted to true <strong>°C</strong> via embedded Planck calibration constants (<code>R1, R2, B, F, O</code>), emissivity, and reflected temperature.</li>
+          <li><strong>Clean visible RGB (<code>640×480</code>):</strong> HUD-free photo used for feature matching and blending.</li>
+          <li><strong>Coordinate mapping (<code>PiPInfo</code>):</strong> <code>Real2IR</code> scale and <code>(OffsetX, OffsetY)</code> linking thermal and visible coordinates.</li>
+        </ul>
+
+        <div class="callout important">
+          <div class="callout-title">Why screen previews hide real faults</div>
+          <p>On a faulty board, an on-screen colorbar may clip at <span class="temp">33.1 °C</span> while the 16-bit radiometric layer reveals <span class="temp">55.6 °C</span>—or auto-ranging may paint a <span class="temp">25.6 °C</span> unpowered rail bright yellow against a <span class="temp">38.2 °C</span> reference.</p>
+        </div>
+
+        <h3>2.2 Two-Stage Alignment (Handheld vs. Stand)</h3>
+        <ol>
+          <li><strong>Stage 1 — RGB Homography:</strong> Extracts RootSIFT features on clean RGB images and fits a RANSAC homography projected into thermal coordinates via <code>PiPInfo</code>. <strong>Handheld</strong> allows <code>0.85–1.18×</code> scale and <code>120 px</code> shift; <strong>Stand</strong> enforces <code>0.94–1.06×</code> scale, <code>45 px</code> shift, <code>2.0 px</code> error, and <code>≥ 12</code> inliers.</li>
+          <li><strong>Stage 2 — Thermal Parallax Polish:</strong> A fast <code>±3 px</code> truncated-L1 search over the board ROI cancels close-range lens parallax without being pulled by localized hotspots.</li>
+        </ol>
+
+        <h3>2.3 Steep-Gradient 3×3 Spatial Envelope &amp; Through-Board Correlation</h3>
+        <p>Next to a hot IC, temperature can drop by <span class="temp">~14 °C</span> across a single thermal pixel. Instead of naive pixel subtraction, CB Analyzer evaluates each valid ROI pixel against the reference's <code>3×3</code> neighborhood <code>[g_min, g_max]</code>—both as-is and normalized by the board's ambient <code>median_delta</code>. Blobs smaller than <code>4 px</code> are filtered out. When both <strong>Front</strong> and <strong>Back</strong> are inspected in a session, back-side X coordinates are mirrored (<code>1.0 − x</code>) to link through-board heat.</p>
+      </section>
+
+      <section class="sec" id="workspace">
+        <h2>3. Workspace Overview &amp; Quick Start</h2>
+        <figure class="shot">
+          <img src="screenshots/en/01-ready.png" alt="CB Analyzer Ready state">
+          <figcaption>Figure 1 — The clean Ready screen: top bar (board picker, Front/Back toggle, Aim, Settings) and centered drop/capture stage.</figcaption>
+        </figure>
+        <ul>
+          <li><strong>Top bar (48 px):</strong> Board selector, <strong>Front | Back</strong> toggle, active status chips (<em>Watching &lt;folder&gt;</em>, <em>Warm-up m:ss</em>), <strong>Aim</strong>, and <strong>Settings</strong> (<kbd>Ctrl</kbd>+<kbd>,</kbd>).</li>
+          <li><strong>Drag &amp; drop anywhere:</strong> Drop <code>.jpg</code>/<code>.jpeg</code> to inspect (or set the reference when a side has none), <code>.cbprofile</code> to import a board, or <code>.cbtheme</code> to install and apply a theme.</li>
+        </ul>
+        <div class="callout note">
+          <div class="callout-title">First launch demo data</div>
+          <p>When the database is empty and <code>raw-data/</code> is present, CB Analyzer preloads <strong>Default PCB (FLIR C5) Rev A</strong> with front (<code>FLIR0024.jpg</code>) and back (<code>FLIR0026.jpg</code>) references.</p>
+        </div>
+      </section>
+
+      <section class="sec" id="boards">
+        <h2>4. Setting Up Boards, References &amp; Zones</h2>
+        <h3>4.1 Board Picker, Import &amp; Export</h3>
+        <p>Click the board name in the top-left corner to switch, search (appears automatically at 7+ boards), create, edit, or share portable <code>.cbprofile</code> bundles.</p>
+        <figure class="shot">
+          <img src="screenshots/en/02-board-picker.png" alt="Board picker popover">
+          <figcaption>Figure 2 — Board picker showing reference status, edit button, New board, Import, and Export actions.</figcaption>
+        </figure>
+
+        <h3 id="golden-reference">4.2 Creating &amp; Replacing Your Own Reference (Golden Standard)</h3>
+        <p>You can create a <strong>Reference</strong> (golden standard) from any radiometric capture of a known-good board. Because every future inspection is measured against it, a clean reference saves time on every repair.</p>
+        <div class="steps">
+          <div class="step">
+            <span class="step-num">1</span>
+            <div>
+              <h3>Bench Shooting Checklist</h3>
+              <ul>
+                <li><strong>Verified working board:</strong> Power it at the exact same voltage, current limit, and load state used during repair inspections.</li>
+                <li><strong>Thermal stabilization:</strong> Let it soak for the full warm-up time (e.g., <code>60 s</code> or longer for large heatsinks) and record that time in <strong>Detection → Warm-up</strong>.</li>
+                <li><strong>Straight-on, repeatable distance:</strong> Keep the FLIR C5 perpendicular to the PCB (or on an overhead stand) with the <strong>entire board</strong> inside the frame and slight margin on all four edges so close-range IR/RGB parallax stays matched.</li>
+                <li><strong>Matte background:</strong> Place the board on a matte ESD mat and avoid overhead glare on shiny connectors or shields.</li>
+                <li><strong>Both sides (optional):</strong> Save <strong>Front</strong> and <strong>Back</strong> <code>FLIRxxxx.jpg</code> files directly on the FLIR C5 for two-sided inspection and through-board correlation.</li>
+              </ul>
+            </div>
+          </div>
+          <div class="step">
+            <span class="step-num">2</span>
+            <div>
+              <h3>Adding or Replacing the Reference in CB Analyzer</h3>
+              <ul>
+                <li><strong>Method A — New board:</strong> Board Picker → <strong>New board</strong> → enter <strong>Name</strong> and <strong>Revision</strong> → under <strong>Reference</strong>, pick <strong>Front</strong> (or <strong>Back</strong>) → click <strong>Choose capture</strong> and select the known-good <code>FLIRxxxx.jpg</code>. Repeat for the other side if needed.</li>
+                <li><strong>Method B — Empty side on main screen:</strong> When a side has no reference yet, click <strong>Choose reference</strong> (<kbd>O</kbd>) or drop a <strong>single</strong> <code>.jpg</code> onto the window (multi-file drop is blocked so the app never guesses which photo is the good board).</li>
+                <li><strong>Method C — Replace existing reference:</strong> Board Picker → <strong>Edit</strong> (pencil icon) → pick <strong>Front</strong> or <strong>Back</strong> → click <strong>Replace</strong> and choose the new <code>FLIRxxxx.jpg</code> (cached results for that side are cleared automatically).</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="callout tip">
+          <div class="callout-title">Right after uploading your reference</div>
+          <p>Draw a tight <strong>Board area</strong> excluding desk, cables, and clamps; cover shiny metal with <strong>Ignore</strong> masks; add optional <strong>Component</strong> zones; set <strong>Warm-up</strong> &amp; thresholds; click <strong>Save</strong>; and optionally <strong>Export</strong> a <code>.cbprofile</code> bundle to share across benches.</p>
+        </div>
+
+        <h3>4.3 Board Editor</h3>
+        <figure class="shot">
+          <img src="screenshots/en/03-board-editor.png" alt="Board editor with zones and detection settings">
+          <figcaption>Figure 3 — Board Editor: drawing Board area, Component zones (U1 Power IC), Ignore masks (Metal bracket), and Detection thresholds.</figcaption>
+        </figure>
+        <ul>
+          <li><strong>Select:</strong> Click to select; drag to move; drag corners to resize; nudge with arrow keys (<kbd>Shift</kbd>+arrow for larger steps); <kbd>Delete</kbd> removes component/ignore zones.</li>
+          <li><strong>Board area (green):</strong> Inspected region on <strong>both sides</strong> (excludes desk, cables, and frame rails).</li>
+          <li><strong>Component (amber):</strong> Named functional area; overlapping anomalies report its name.</li>
+          <li><strong>Ignore (dashed red):</strong> Per-side mask skipping shiny metal shields or normally hot/reflective parts.</li>
+          <li><strong>Detection:</strong> Configure default shooting mode, <strong>Warm-up</strong> soak time, <strong>Hot threshold</strong> (default <span class="temp">4.5 °C</span>), and <strong>Cold threshold</strong> (entered negative, default <span class="temp">−4.5 °C</span>).</li>
+        </ul>
+      </section>
+
+      <section class="sec" id="tutorial">
+        <h2>5. Step-by-Step Inspection Tutorial</h2>
+        <div class="steps">
+          <div class="step">
+            <span class="step-num">1</span>
+            <div>
+              <h3>Prepare &amp; Capture</h3>
+              <p>Select your board and side. Optionally start the <strong>Warm up</strong> timer, pick <strong>Handheld</strong> or <strong>Stand</strong>, then open (<kbd>O</kbd>), drag-and-drop a FLIR R-JPEG, or enable <strong>Watch a folder</strong> to auto-inspect new shots.</p>
+            </div>
+          </div>
+          <div class="step">
+            <span class="step-num">2</span>
+            <div>
+              <h3>Read the Verdict &amp; Hot Faults</h3>
+              <p>Click any finding row (or press <kbd>↑</kbd>/<kbd>↓</kbd>) to zoom in and view Capture peak, Reference peak, Area, triage hints, and through-board links. Hover anywhere over the image for a live cursor temperature readout.</p>
+            </div>
+          </div>
+        </div>
+
+        <figure class="shot">
+          <img src="screenshots/en/04-inspect-hot.png" alt="Hot fault inspection with cursor readout">
+          <figcaption>Figure 4 — Hot fault in U1 Power IC (+25.2 °C beyond envelope, 53.9 °C peak), zoomed 3.0× with floating cursor readout and back-side link.</figcaption>
+        </figure>
+
+        <div class="steps">
+          <div class="step">
+            <span class="step-num">3</span>
+            <div>
+              <h3>Switch Layers &amp; Check Alignment</h3>
+              <p>Use keys <kbd>1</kbd>–<kbd>5</kbd> to switch between <strong>Heat</strong>, <strong>Difference</strong>, <strong>Thermal</strong>, <strong>Reference</strong>, and <strong>Compare</strong>. Expand <strong>Alignment</strong> and <strong>Recent</strong> in the panel to inspect match confidence, reprojection error, and history.</p>
+            </div>
+          </div>
+        </div>
+
+        <figure class="shot">
+          <img src="screenshots/en/05-inspect-difference.png" alt="Difference layer and alignment disclosure">
+          <figcaption>Figure 5 — Difference layer (−20 to +20 °C diverging scale) with expanded Alignment metrics (83% confidence, 49 of 53 matches, 1.18 px error).</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="screenshots/en/06-inspect-compare.png" alt="Compare split-view layer">
+          <figcaption>Figure 6 — Interactive Compare split-view wiping between Reference (left) and Capture (right) thermal frames.</figcaption>
+        </figure>
+
+        <div class="steps">
+          <div class="step">
+            <span class="step-num">4</span>
+            <div>
+              <h3>Cold Faults, Clear Boards &amp; Export</h3>
+              <p>Cold findings appear in blue with negative ΔT and power-rail triage hints. Export a self-contained HTML + PNG report anytime via <strong>More (…) → Export report</strong> or <kbd>Ctrl</kbd>+<kbd>E</kbd>.</p>
+            </div>
+          </div>
+        </div>
+
+        <figure class="shot">
+          <img src="screenshots/en/07-inspect-cold.png" alt="Cold fault and global shift warning">
+          <figcaption>Figure 7 — Cold/unpowered rail (−12.0 °C, 25.6 °C vs. 38.2 °C) with global cooler-board shift notice and rail-check hints.</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="screenshots/en/08-inspect-clear.png" alt="No suspects found">
+          <figcaption>Figure 8 — Known-good board verdict: “No suspects found — No heat difference beyond the thresholds. That is all this check can say.”</figcaption>
+        </figure>
+      </section>
+
+      <section class="sec" id="manual-align">
+        <h2>6. Manual 4-Point Alignment (Align by hand)</h2>
+        <p>If a board is heavily damaged, charred, or shot at an extreme angle—or if the panel warns <strong>Alignment is weak</strong>—open <strong>Align by hand</strong> from the warning or the <strong>More (…)</strong> menu.</p>
+        <figure class="shot">
+          <img src="screenshots/en/09-manual-align.png" alt="Manual 4-point alignment dialog">
+          <figcaption>Figure 9 — Side-by-side 4-corner placement. Drag points or nudge with arrow keys; Ctrl+Z undoes the last point.</figcaption>
+        </figure>
+      </section>
+
+      <section class="sec" id="live-aim">
+        <h2>7. Live Camera Aiming Coach (Aim)</h2>
+        <p>With a FLIR C5 connected via USB-C as a UVC camera, click <strong>Aim</strong> in the top bar to line up the live feed with the reference edge wireframe and ROI before pressing the shutter.</p>
+        <figure class="shot">
+          <img src="screenshots/en/10-live-aim.png" alt="Live camera aiming view">
+          <figcaption>Figure 10 — Aim view showing the reference edge wireframe, Board area box, Hold/Stand toggle, outline slider, and sound lock cue toggle.</figcaption>
+        </figure>
+      </section>
+
+      <section class="sec" id="settings">
+        <h2>8. Settings, Language &amp; Custom Themes</h2>
+        <p>Press <kbd>Ctrl</kbd>+<kbd>,</kbd> or click the gear icon to switch between <strong>English</strong> and <strong>Русский</strong>, choose a built-in theme (<em>System, Bench, Graphite, Solder mask, Violet, High contrast</em>), install <code>.cbtheme</code> files, or export a copy to customize.</p>
+        <figure class="shot">
+          <img src="screenshots/en/11-settings-themes.png" alt="Settings and themes dialog">
+          <figcaption>Figure 11 — Settings dialog with built-in themes, installed custom Kapton theme, Save a copy, and EN/RU language switcher.</figcaption>
+        </figure>
+        <div class="callout tip">
+          <div class="callout-title">Measurement palettes stay fixed</div>
+          <p>Themes style the window chrome only. Thermal and difference layers always use fixed scientific palettes (Ironbow and diverging blue/red) so temperature readings never shift.</p>
+        </div>
+        <figure class="shot">
+          <img src="screenshots/en/12-theme-soldermask.png" alt="Solder mask dark theme">
+          <figcaption>Figure 12 — Solder mask dark PCB theme with ENIG gold primary action button and vivid heat findings.</figcaption>
+        </figure>
+      </section>
+
+      <section class="sec" id="shortcuts">
+        <h2>9. Keyboard Shortcuts</h2>
+        <p>Shortcuts match physical key positions (<code>event.code</code>), so they work identically in English and Russian keyboard layouts.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Context</th><th>Shortcut</th><th>Action</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Global</td><td><kbd>Ctrl</kbd> + <kbd>,</kbd></td><td>Open Settings</td></tr>
+              <tr><td>Inspection</td><td><kbd>O</kbd></td><td>Choose capture (or reference if none)</td></tr>
+              <tr><td>Inspection</td><td><kbd>F</kbd></td><td>Flip board side (Front / Back)</td></tr>
+              <tr><td>Result viewer</td><td><kbd>1</kbd> – <kbd>5</kbd></td><td>Switch layer (Heat, Difference, Thermal, Reference, Compare)</td></tr>
+              <tr><td>Result viewer</td><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>Select previous / next finding</td></tr>
+              <tr><td>Result viewer</td><td><kbd>Esc</kbd></td><td>Clear selected finding and reset zoom</td></tr>
+              <tr><td>Result viewer</td><td><kbd>Ctrl</kbd> + <kbd>E</kbd></td><td>Export HTML report</td></tr>
+              <tr><td>Compare divider</td><td><kbd>←</kbd> / <kbd>→</kbd> (<kbd>Shift</kbd> = 10%)</td><td>Move split divider (<kbd>Home</kbd> / <kbd>End</kbd> for extremes)</td></tr>
+              <tr><td>Manual alignment</td><td><kbd>Ctrl</kbd> + <kbd>Z</kbd></td><td>Undo last corner point</td></tr>
+              <tr><td>Manual &amp; Editor</td><td>Arrows / <kbd>Delete</kbd></td><td>Nudge selected point/zone; delete selected Component/Ignore zone</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="sec" id="cli">
+        <h2>10. Command-Line Tool (cb-cli) &amp; Troubleshooting</h2>
+        <pre><code>cb-cli inspect raw-data\FLIR0028.jpg --extract-dir out\f28
+cb-cli compare --golden raw-data\FLIR0024.jpg --uut raw-data\FLIR0028.jpg --side front --mode handheld --out reports\check
+cb-cli demo-suite --raw-dir raw-data --out reports\demo</code></pre>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Could not compare this capture</strong></td><td>Plain JPEG without <code>APP1 FLIR\0</code> metadata</td><td>Use original <code>FLIRxxxx.jpg</code> R-JPEG files from the FLIR C5.</td></tr>
+              <tr><td><strong>Alignment is weak</strong></td><td>Extreme angle, blur, damage, or Stand mode on handheld shot</td><td>Use <strong>Align by hand</strong>, switch to <strong>Handheld</strong>, or retake with full board in frame.</td></tr>
+              <tr><td><strong>Global shift warning</strong></td><td>Room temperature changed or soak time differed</td><td>Use the <strong>Warm up</strong> timer to match the reference soak duration.</td></tr>
+              <tr><td><strong>False hotspots on metal</strong></td><td>Specular reflections on shields or connectors</td><td>Cover shiny metal with an <strong>Ignore</strong> mask in <strong>Edit board</strong>.</td></tr>
+              <tr><td><strong>Camera not found in Aim</strong></td><td>Unplugged, asleep, or locked by another app</td><td>Connect via USB-C, wake camera, close other video apps, click <strong>Start camera</strong>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Enlarged screenshot">
+    <button type="button" class="lightbox-close" id="lbClose" aria-label="Close">&times;</button>
+    <div class="lightbox-inner">
+      <img id="lbImg" src="" alt="">
+      <div class="lightbox-cap" id="lbCap"></div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const btn = document.getElementById("themeBtn");
+      const KEY = "cb-manual-theme";
+      const apply = (t) => {
+        if (t === "dark") root.setAttribute("data-theme", "dark");
+        else root.removeAttribute("data-theme");
+        btn.textContent = t === "dark" ? "Light theme" : "Dark theme";
+      };
+      apply(localStorage.getItem(KEY) || "light");
+      btn.addEventListener("click", () => {
+        const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        localStorage.setItem(KEY, next);
+        apply(next);
+      });
+
+      const lb = document.getElementById("lightbox");
+      const lbImg = document.getElementById("lbImg");
+      const lbCap = document.getElementById("lbCap");
+      const closeLb = () => lb.classList.remove("open");
+      document.querySelectorAll("figure.shot img").forEach((img) => {
+        img.addEventListener("click", () => {
+          lbImg.src = img.src;
+          lbImg.alt = img.alt;
+          lbCap.textContent = img.closest("figure")?.querySelector("figcaption")?.textContent || "";
+          lb.classList.add("open");
+        });
+      });
+      document.getElementById("lbClose").addEventListener("click", closeLb);
+      lb.addEventListener("click", (e) => { if (e.target === lb) closeLb(); });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLb(); });
+
+      const links = Array.from(document.querySelectorAll(".toc a"));
+      const obs = new IntersectionObserver((entries) => {
+        for (const en of entries) {
+          if (en.isIntersecting) {
+            links.forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#" + en.target.id));
+          }
+        }
+      }, { rootMargin: "-20% 0px -70% 0px" });
+      document.querySelectorAll("section.sec[id]").forEach((s) => obs.observe(s));
+    })();
+  </script>
+</body>
+</html>

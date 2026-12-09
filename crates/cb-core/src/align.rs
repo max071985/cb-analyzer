@@ -1,7 +1,9 @@
 use crate::error::CoreError;
 use crate::flir::{ThermalFrame, sample_rgb_bilinear};
 use crate::profile::{AlignmentMode, BoardProfile, RectNorm};
-use image::{DynamicImage, GrayImage, Rgb, RgbImage};
+use image::imageops::FilterType;
+use image::{DynamicImage, GrayImage, ImageReader, Limits, Rgb, RgbImage};
+use std::io::Cursor;
 use ndarray::Array2;
 use pure_sift::{
     DescriptorKind, FeatureMatch, Homography2D, MatchOptions, SiftFeature,
@@ -53,8 +55,13 @@ pub fn align_to_golden(
 ) -> Result<AlignmentResult, CoreError> {
     let mode = mode_override.unwrap_or(profile.alignment_mode);
 
-    let g_gray = stretch_contrast_gray(&DynamicImage::ImageRgb8(golden.visual_rgb.clone()).to_luma8());
-    let u_gray = stretch_contrast_gray(&DynamicImage::ImageRgb8(uut.visual_rgb.clone()).to_luma8());
+    let g_gray_full =
+        stretch_contrast_gray(&DynamicImage::ImageRgb8(golden.visual_rgb.clone()).to_luma8());
+    let u_gray_full =
+        stretch_contrast_gray(&DynamicImage::ImageRgb8(uut.visual_rgb.clone()).to_luma8());
+
+    let (g_gray, g_scale) = downscale_gray(&g_gray_full, 640);
+    let (u_gray, u_scale) = downscale_gray(&u_gray_full, 640);
 
     let g_arr = luma_to_array2(&g_gray);
     let u_arr = luma_to_array2(&u_gray);
@@ -104,14 +111,28 @@ pub fn align_to_golden(
     let h_2d: Homography2D = h_opt.ok_or_else(|| {
         CoreError::AlignmentFailed("RANSAC failed to find a planar homography".into())
     })?;
-    let h_rgb = to_f64_mat(&h_2d.matrix);
+    let h_work = to_f64_mat(&h_2d.matrix);
 
     let inliers = inlier_matches.len();
     let inlier_ratio = inliers as f32 / raw_matches.max(1) as f32;
-    let mean_reproj_err_px = compute_mean_reproj_err(&inlier_matches, &h_rgb);
+    let mean_reproj_err_px = compute_mean_reproj_err(&inlier_matches, &h_work);
 
-    let (scale_factor, rotation_deg, center_shift_px, dx, dy) =
-        homography_diagnostics(&h_rgb, uut.visual_rgb.width() as f64, uut.visual_rgb.height() as f64);
+    let (scale_factor, rotation_deg, center_shift_px, dx, dy) = homography_diagnostics(
+        &h_work,
+        u_gray.width() as f64,
+        u_gray.height() as f64,
+        g_gray.width() as f64,
+        g_gray.height() as f64,
+    );
+
+    // Conjugate h_work (in downscaled working coordinates) back to full RGB coordinates.
+    let s_u = [[u_scale, 0.0, 0.0], [0.0, u_scale, 0.0], [0.0, 0.0, 1.0]];
+    let s_g_inv = [
+        [1.0 / g_scale, 0.0, 0.0],
+        [0.0, 1.0 / g_scale, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+    let h_rgb = mat3_mul(&s_g_inv, &mat3_mul(&h_work, &s_u));
 
     let (passed, confidence_score, guidance) = evaluate_quality(
         mode,
@@ -148,8 +169,7 @@ pub fn align_to_golden(
     })?;
     let mut h_thermal = mat3_mul(&m_v2t_gold, &mat3_mul(&h_rgb, &m_t2v_uut));
 
-    let fov_w = golden.visual_rgb.width();
-    let fov_h = golden.visual_rgb.height();
+    let (fov_w, fov_h) = cap_dimensions(golden.visual_rgb.width(), golden.visual_rgb.height(), 960);
     let golden_fov_rgb = golden.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
     let uut_fov_rgb = uut.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
 
@@ -207,6 +227,30 @@ pub fn align_to_golden(
         golden_fov_rgb,
         aligned_uut_fov_rgb,
     })
+}
+
+/// Caps `(w, h)` so `max(w, h) <= max_dim` while preserving aspect ratio.
+pub fn cap_dimensions(w: u32, h: u32, max_dim: u32) -> (u32, u32) {
+    let long = w.max(h);
+    if long <= max_dim || long == 0 {
+        return (w.max(1), h.max(1));
+    }
+    let scale = max_dim as f64 / long as f64;
+    (
+        ((w as f64 * scale).round() as u32).max(1),
+        ((h as f64 * scale).round() as u32).max(1),
+    )
+}
+
+fn downscale_gray(gray: &GrayImage, max_dim: u32) -> (GrayImage, f64) {
+    let (w, h) = (gray.width(), gray.height());
+    let (nw, nh) = cap_dimensions(w, h, max_dim);
+    if nw == w && nh == h {
+        return (gray.clone(), 1.0);
+    }
+    let resized = image::imageops::resize(gray, nw, nh, FilterType::Triangle);
+    let scale = nw as f64 / w.max(1) as f64;
+    (resized, scale)
 }
 
 fn cap_features(feats: &mut Vec<SiftFeature>, max_count: usize) {
@@ -306,20 +350,29 @@ fn compute_mean_reproj_err(inliers: &[FeatureMatch], h: &[[f64; 3]; 3]) -> f32 {
     }
 }
 
-fn homography_diagnostics(h: &[[f64; 3]; 3], w: f64, h_img: f64) -> (f32, f32, f32, f32, f32) {
+fn homography_diagnostics(
+    h: &[[f64; 3]; 3],
+    src_w: f64,
+    src_h: f64,
+    dst_w: f64,
+    dst_h: f64,
+) -> (f32, f32, f32, f32, f32) {
     let norm = if h[2][2].abs() > 1e-9 { h[2][2] } else { 1.0 };
     let a = h[0][0] / norm;
     let b = h[0][1] / norm;
     let c = h[1][0] / norm;
     let d = h[1][1] / norm;
     let det = (a * d - b * c).abs();
-    let scale = det.sqrt() as f32;
+    let expected_scale = (dst_w / src_w.max(1.0)).max(1e-6);
+    let scale = (det.sqrt() / expected_scale) as f32;
     let rot_deg = c.atan2(a).to_degrees() as f32;
 
-    let cx = w * 0.5;
-    let cy = h_img * 0.5;
-    let (dx, dy) = match project_pt(h, cx, cy) {
-        Some((px, py)) => ((px - cx) as f32, (py - cy) as f32),
+    let sx = src_w * 0.5;
+    let sy = src_h * 0.5;
+    let tx = dst_w * 0.5;
+    let ty = dst_h * 0.5;
+    let (dx, dy) = match project_pt(h, sx, sy) {
+        Some((px, py)) => ((px - tx) as f32, (py - ty) as f32),
         None => (999.0, 999.0),
     };
     let shift = (dx * dx + dy * dy).sqrt();
@@ -438,6 +491,11 @@ fn warp_rgb_backward(
     dst_h: u32,
     h_src_to_dst: &[[f64; 3]; 3],
 ) -> Result<RgbImage, CoreError> {
+    if src.width() < 2 || src.height() < 2 {
+        return Err(CoreError::AlignmentFailed(
+            "source RGB image is too small to warp".into(),
+        ));
+    }
     let h_inv = invert_3x3(h_src_to_dst)
         .ok_or_else(|| CoreError::AlignmentFailed("singular RGB homography".into()))?;
     let mut out = RgbImage::new(dst_w, dst_h);
@@ -500,6 +558,9 @@ fn polish_thermal_translation(
     h: usize,
     roi: &RectNorm,
 ) -> (i32, i32) {
+    if w == 0 || h == 0 {
+        return (0, 0);
+    }
     let x0 = ((roi.x * w as f32).floor() as isize).clamp(0, w as isize - 1);
     let y0 = ((roi.y * h as f32).floor() as isize).clamp(0, h as isize - 1);
     let x1 = (((roi.x + roi.w) * w as f32).ceil() as isize).clamp(0, w as isize);
@@ -529,7 +590,7 @@ fn polish_thermal_translation(
                     }
                 }
             }
-            if diffs.len() < 100 {
+            if diffs.len() < 32 {
                 continue;
             }
             diffs.sort_by(|a, b| a.total_cmp(b));
@@ -568,8 +629,10 @@ pub fn align_with_manual_points(
     uut_pts_norm: [(f32, f32); 4],
     gold_pts_norm: [(f32, f32); 4],
 ) -> Result<AlignmentResult, CoreError> {
-    let fov_w = golden.visual_rgb.width() as f64;
-    let fov_h = golden.visual_rgb.height() as f64;
+    let (fov_w_u32, fov_h_u32) =
+        cap_dimensions(golden.visual_rgb.width(), golden.visual_rgb.height(), 960);
+    let fov_w = fov_w_u32 as f64;
+    let fov_h = fov_h_u32 as f64;
 
     let mut src_px = [(0.0f64, 0.0f64); 4];
     let mut dst_px = [(0.0f64, 0.0f64); 4];
@@ -596,22 +659,9 @@ pub fn align_with_manual_points(
     let s_dn = [[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]];
     let mut h_thermal = mat3_mul(&s_dn, &mat3_mul(&h_fov_rgb, &s_up));
 
-    let golden_fov_rgb = golden.extract_thermal_fov_rgb(
-        profile.parallax_offset,
-        golden.visual_rgb.width(),
-        golden.visual_rgb.height(),
-    );
-    let uut_fov_rgb = uut.extract_thermal_fov_rgb(
-        profile.parallax_offset,
-        golden.visual_rgb.width(),
-        golden.visual_rgb.height(),
-    );
-    let aligned_uut_fov_rgb = warp_rgb_backward(
-        &uut_fov_rgb,
-        golden.visual_rgb.width(),
-        golden.visual_rgb.height(),
-        &h_fov_rgb,
-    )?;
+    let golden_fov_rgb = golden.extract_thermal_fov_rgb(profile.parallax_offset, fov_w_u32, fov_h_u32);
+    let uut_fov_rgb = uut.extract_thermal_fov_rgb(profile.parallax_offset, fov_w_u32, fov_h_u32);
+    let aligned_uut_fov_rgb = warp_rgb_backward(&uut_fov_rgb, fov_w_u32, fov_h_u32, &h_fov_rgb)?;
 
     let initial_temp = warp_thermal_backward(
         &uut.temp_c,
@@ -649,7 +699,7 @@ pub fn align_with_manual_points(
     };
 
     let (scale_factor, rotation_deg, center_shift_px, _, _) =
-        homography_diagnostics(&h_fov_rgb, fov_w, fov_h);
+        homography_diagnostics(&h_fov_rgb, fov_w, fov_h, fov_w, fov_h);
 
     let quality = AlignmentQuality {
         mode: profile.alignment_mode,
@@ -683,17 +733,27 @@ pub fn score_live_frame(
     profile: &BoardProfile,
     mode: AlignmentMode,
 ) -> Result<LiveAlignmentScore, CoreError> {
-    let live_rgb = image::load_from_memory(live_image_bytes)?.to_rgb8();
-    let live_w = live_rgb.width() as f64;
-    let live_h = live_rgb.height() as f64;
+    if live_image_bytes.len() > 16 * 1024 * 1024 {
+        return Err(CoreError::AlignmentFailed(
+            "live frame exceeds 16 MiB limit".into(),
+        ));
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    let mut reader = ImageReader::new(Cursor::new(live_image_bytes)).with_guessed_format()?;
+    reader.limits(limits);
+    let live_rgb = reader.decode()?.to_rgb8();
+    let (gfov_w, gfov_h) = cap_dimensions(golden.visual_rgb.width(), golden.visual_rgb.height(), 640);
+    let gold_fov = golden.extract_thermal_fov_rgb(profile.parallax_offset, gfov_w, gfov_h);
 
-    let gold_fov = golden.extract_thermal_fov_rgb(
-        profile.parallax_offset,
-        golden.visual_rgb.width(),
-        golden.visual_rgb.height(),
-    );
-    let g_gray = stretch_contrast_gray(&DynamicImage::ImageRgb8(gold_fov.clone()).to_luma8());
-    let l_gray = stretch_contrast_gray(&DynamicImage::ImageRgb8(live_rgb).to_luma8());
+    let g_gray_full = stretch_contrast_gray(&DynamicImage::ImageRgb8(gold_fov.clone()).to_luma8());
+    let l_gray_full = stretch_contrast_gray(&DynamicImage::ImageRgb8(live_rgb).to_luma8());
+    let (g_gray, _) = downscale_gray(&g_gray_full, 640);
+    let (l_gray, _) = downscale_gray(&l_gray_full, 640);
+    let live_w = l_gray.width() as f64;
+    let live_h = l_gray.height() as f64;
 
     let mut g_feats = extract_sift_features_with_kind(
         &luma_to_array2(&g_gray),
@@ -768,8 +828,13 @@ pub fn score_live_frame(
     let inliers = inlier_matches.len();
     let inlier_ratio = inliers as f32 / raw_matches.max(1) as f32;
     let mean_reproj_err_px = compute_mean_reproj_err(&inlier_matches, &h);
-    let (scale_factor, rotation_deg, center_shift_px, dx, dy) =
-        homography_diagnostics(&h, live_w, live_h);
+    let (scale_factor, rotation_deg, center_shift_px, dx, dy) = homography_diagnostics(
+        &h,
+        live_w,
+        live_h,
+        g_gray.width() as f64,
+        g_gray.height() as f64,
+    );
     let (passed, confidence_score, guidance) = evaluate_quality(
         mode,
         inliers,
@@ -784,8 +849,8 @@ pub fn score_live_frame(
 
     // Project Golden board_roi corners into live frame normalized coordinates
     let board_quad_norm = invert_3x3(&h).and_then(|h_inv| {
-        let gw = gold_fov.width() as f64;
-        let gh = gold_fov.height() as f64;
+        let gw = g_gray.width() as f64;
+        let gh = g_gray.height() as f64;
         let r = &profile.board_roi;
         let corners = [
             (r.x as f64 * gw, r.y as f64 * gh),

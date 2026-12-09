@@ -22,7 +22,11 @@ pub type Stat = (u64, Option<SystemTime>);
 pub fn is_jpeg(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
+        .is_some_and(|e| {
+            e.eq_ignore_ascii_case("jpg")
+                || e.eq_ignore_ascii_case("jpeg")
+                || e.eq_ignore_ascii_case("fff")
+        })
 }
 
 struct Pending {
@@ -162,6 +166,7 @@ mod tests {
         assert!(!s.has_pending());
         s.touch("c.JPG".into(), t0);
         s.touch("d.jpeg".into(), t0);
+        s.touch("e.FFF".into(), t0);
         assert!(s.has_pending());
     }
 

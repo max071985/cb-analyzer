@@ -72,7 +72,7 @@ function ext(path: string): string {
 
 export function classifyPath(path: string, referenceMode: boolean): DragKind {
   const e = ext(path);
-  if (e === "jpg" || e === "jpeg") return referenceMode ? "reference" : "capture";
+  if (e === "jpg" || e === "jpeg" || e === "fff") return referenceMode ? "reference" : "capture";
   if (e === "cbprofile") return "board";
   if (e === "cbtheme") return "theme";
   return "unsupported";

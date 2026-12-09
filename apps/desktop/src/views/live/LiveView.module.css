@@ -21,8 +21,8 @@
 }
 .frame {
   position: relative;
-  width: min(100cqw, calc(100cqh * 4 / 3));
-  aspect-ratio: 4 / 3;
+  width: min(100cqw, calc(100cqh * var(--ar, 4 / 3)));
+  aspect-ratio: var(--ar, 4 / 3);
   overflow: hidden;
   background: color-mix(in srgb, var(--stage), var(--text) 5%);
 }

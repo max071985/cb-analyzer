@@ -6,6 +6,13 @@ use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage};
 use std::path::Path;
 
+/// Returns an integer upscale factor (`1..=4`) so thermal renders stay ~640 px wide
+/// regardless of sensor resolution (`160x120 -> 4`, `320x240 -> 2`, `640x480 -> 1`).
+pub fn recommended_render_scale(w: usize, h: usize) -> u32 {
+    let long = w.max(h).max(1);
+    ((640 + long - 1) / long).clamp(1, 4) as u32
+}
+
 /// Renders a fixed-scale Ironbow/Inferno thermal PNG scaled to `out_w x out_h`.
 pub fn render_thermal_png(
     temps: &[f32],
@@ -15,7 +22,7 @@ pub fn render_thermal_png(
     t_max: f32,
     out_path: impl AsRef<Path>,
 ) -> Result<(), CoreError> {
-    let img = render_thermal_image(temps, w, h, t_min, t_max, 4);
+    let img = render_thermal_image(temps, w, h, t_min, t_max, recommended_render_scale(w, h));
     img.save(out_path)?;
     Ok(())
 }
@@ -183,9 +190,10 @@ pub fn write_comparison_report_html(
     let t_min = report.stats.gold_min_c.min(report.stats.uut_min_c).min(20.0);
     let t_max = report.stats.gold_max_c.max(report.stats.uut_max_c).max(40.0);
 
-    let gold_img = render_thermal_image(&golden.temp_c, w, h, t_min, t_max, 4);
-    let uut_img = render_thermal_image(aligned_uut_temp_c, w, h, t_min, t_max, 4);
-    let delta_img = render_delta_image(&report.env_delta_map, w, h, 20.0, 4);
+    let scale = recommended_render_scale(w, h);
+    let gold_img = render_thermal_image(&golden.temp_c, w, h, t_min, t_max, scale);
+    let uut_img = render_thermal_image(aligned_uut_temp_c, w, h, t_min, t_max, scale);
+    let delta_img = render_delta_image(&report.env_delta_map, w, h, 20.0, scale);
     let overlay_img = render_overlay_rgb(aligned_uut_fov_rgb, report, w, h, profile);
 
     gold_img.save(dir.join("golden_thermal.png"))?;
@@ -201,6 +209,22 @@ pub fn write_comparison_report_html(
     Ok(())
 }
 
+/// Escapes HTML special characters to prevent markup injection in generated reports.
+pub fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String {
     let mut rows = String::new();
     if report.anomalies.is_empty() {
@@ -213,7 +237,12 @@ fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String 
                 AnomalyPolarity::Hot => "#ef4444",
                 AnomalyPolarity::Cold => "#38bdf8",
             };
-            let hints = a.triage_hints.join("<br>");
+            let hints = a
+                .triage_hints
+                .iter()
+                .map(|h| escape_html(h))
+                .collect::<Vec<_>>()
+                .join("<br>");
             rows.push_str(&format!(
                 "<tr><td>#{}</td><td style=\"color:{badge_col};font-weight:600\">{:?} ({:?})</td><td>{} px</td><td>{:.1}°C</td><td>{:.1}°C</td><td>{:+.1}°C</td><td>{hints}</td></tr>",
                 a.id, a.polarity, a.severity, a.area_px, a.peak_uut_c, a.peak_gold_c, a.peak_env_delta_c
@@ -222,7 +251,7 @@ fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String 
     }
 
     let shift_banner = match &report.stats.global_shift_warning {
-        Some(msg) => format!("<div class=\"warn\">{msg}</div>"),
+        Some(msg) => format!("<div class=\"warn\">{}</div>", escape_html(msg)),
         None => String::new(),
     };
 
@@ -269,9 +298,9 @@ fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String 
 </body>
 </html>
 "#,
-        uut = report.uut_source,
-        gold = report.golden_source,
-        prof = report.profile_id,
+        uut = escape_html(&report.uut_source),
+        gold = escape_html(&report.golden_source),
+        prof = escape_html(&report.profile_id),
         side = report.side,
         mode = report.alignment.mode,
         conf = report.alignment.confidence_score,

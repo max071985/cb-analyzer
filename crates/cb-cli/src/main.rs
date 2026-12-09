@@ -1,6 +1,8 @@
+#![forbid(unsafe_code)]
+
 use cb_core::{
     AlignmentMode, AnalysisReport, BoardProfile, BoardSide, CaptureSource, FlirRjpegSource,
-    align_to_golden, analyze_aligned_board, correlate_front_back, render_thermal_png,
+    align_to_golden, analyze_aligned_board, correlate_front_back, escape_html, render_thermal_png,
     write_comparison_report_html,
 };
 use clap::{Parser, Subcommand, ValueEnum};
@@ -375,7 +377,10 @@ fn cmd_demo_suite(raw_dir: &Path, out_dir: &Path) -> Result<(), Box<dyn std::err
             .map(|a| format!("{:+.1}°C ({:?})", a.peak_env_delta_c, a.polarity))
             .unwrap_or_else(|| "None".into());
         rows_html.push_str(&format!(
-            "<tr><td><a href=\"{slug}/report.html\">{title}</a></td><td>{kind}</td><td>{ms:.0} ms</td><td>{:.1}% ({} inliers)</td><td>{:+.1}°C</td><td>{}</td><td>{peak}</td></tr>",
+            "<tr><td><a href=\"{}/report.html\">{}</a></td><td>{}</td><td>{ms:.0} ms</td><td>{:.1}% ({} inliers)</td><td>{:+.1}°C</td><td>{}</td><td>{peak}</td></tr>",
+            escape_html(slug),
+            escape_html(title),
+            escape_html(kind),
             rep.alignment.confidence_score,
             rep.alignment.inliers,
             rep.stats.raw_delta_median_c,
@@ -386,7 +391,7 @@ fn cmd_demo_suite(raw_dir: &Path, out_dir: &Path) -> Result<(), Box<dyn std::err
     let fb_notes: Vec<String> = fb_b
         .iter()
         .chain(fb_c.iter())
-        .map(|m| format!("<li>{}</li>", m.summary))
+        .map(|m| format!("<li>{}</li>", escape_html(&m.summary)))
         .collect();
 
     let index_html = format!(

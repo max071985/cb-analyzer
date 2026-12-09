@@ -29,6 +29,9 @@ export const strings = defineStrings({
     saved: (file: string) => `Saved ${file}. Edit it in a text editor, then install it.`,
     saveFailed: "Could not save the theme:",
     dropHint: "You can also drop a .cbtheme file anywhere in the window.",
+    help: "Help",
+    openManual: "Open user manual",
+    manualFailed: "Could not open the manual:",
     skipped: (n: number) => (n === 1 ? "1 theme file could not be read" : `${n} theme files could not be read`),
   },
   ru: {
@@ -55,6 +58,9 @@ export const strings = defineStrings({
     saved: (file: string) => `Сохранено: ${file}. Измените файл в текстовом редакторе и установите его.`,
     saveFailed: "Не удалось сохранить тему:",
     dropHint: "Файл .cbtheme можно также перетащить в любое место окна.",
+    help: "Справка",
+    openManual: "Открыть руководство",
+    manualFailed: "Не удалось открыть руководство:",
     skipped: (n: number) => {
       const k = pluralRu(n);
       if (k === "one") return `${n} файл темы не удалось прочитать`;

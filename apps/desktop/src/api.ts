@@ -85,12 +85,13 @@ export const api = {
   removeTheme: (id: string) => invoke<void>("remove_theme", { id }),
   exportTheme: (theme: ThemeDef, outPath: string) =>
     invoke<string>("export_theme", { theme, outPath }),
+  openManual: (locale: string) => invoke<string>("open_manual", { locale }),
 
   pickJpegFile: async (title: string): Promise<string | null> => {
     const res = await open({
       title,
       multiple: false,
-      filters: [{ name: "FLIR R-JPEG", extensions: ["jpg", "jpeg"] }],
+      filters: [{ name: "FLIR Thermal Capture", extensions: ["jpg", "jpeg", "fff"] }],
     });
     return typeof res === "string" ? res : null;
   },

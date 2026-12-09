@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { api } from "../../api";
 import { formatGuidance, useI18n, type Locale } from "../../i18n";
 import type { AlignmentMode, BoardSide, LiveAlignmentScore, ProfileRecord } from "../../types";
@@ -111,6 +111,7 @@ function Aim({ record, side, mode, onModeChange, onExit }: LiveViewProps) {
   const [scored, setScored] = useState<{ key: string; res: LiveAlignmentScore } | null>(null);
   const [scoreError, setScoreError] = useState("");
   const [ghost, setGhost] = useState<{ key: string; url: string } | null>(null);
+  const [videoRatio, setVideoRatio] = useState(FRAME_W / FRAME_H);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -211,6 +212,9 @@ function Aim({ record, side, mode, onModeChange, onExit }: LiveViewProps) {
           await video.play().catch((e: unknown) => {
             if (!cancelled) throw e;
           });
+          if (!cancelled && video.videoWidth > 0 && video.videoHeight > 0) {
+            setVideoRatio(video.videoWidth / video.videoHeight);
+          }
         }
         if (cancelled) return;
         setActiveId(track?.getSettings().deviceId ?? "");
@@ -275,8 +279,17 @@ function Aim({ record, side, mode, onModeChange, onExit }: LiveViewProps) {
       const video = videoRef.current;
       const canvas = canvasRef.current;
       const g = canvas?.getContext("2d");
-      if (active && video && canvas && g && video.readyState >= 2 && video.videoWidth > 0) {
-        g.drawImage(video, 0, 0, FRAME_W, FRAME_H);
+      if (active && video && canvas && g && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        const scale = Math.min(1, FRAME_W / Math.max(vw, vh));
+        const cw = Math.max(1, Math.round(vw * scale));
+        const ch = Math.max(1, Math.round(vh * scale));
+        if (canvas.width !== cw || canvas.height !== ch) {
+          canvas.width = cw;
+          canvas.height = ch;
+        }
+        g.drawImage(video, 0, 0, cw, ch);
         const frame = canvas.toDataURL("image/jpeg", 0.78);
         try {
           const res = await api.scoreLiveFrameB64(profileId, side, mode, frame);
@@ -352,8 +365,18 @@ function Aim({ record, side, mode, onModeChange, onExit }: LiveViewProps) {
   return (
     <div className={styles.root}>
       <div className={styles.stage}>
-        <div className={styles.frame} role="img" aria-label={s.view}>
-          <video ref={videoRef} className={cx(styles.video, !live && styles.hidden)} muted playsInline autoPlay />
+        <div className={styles.frame} style={{ "--ar": videoRatio } as CSSProperties} role="img" aria-label={s.view}>
+          <video
+            ref={videoRef}
+            className={cx(styles.video, !live && styles.hidden)}
+            muted
+            playsInline
+            autoPlay
+            onLoadedMetadata={(e) => {
+              const { videoWidth: w, videoHeight: h } = e.currentTarget;
+              if (w > 0 && h > 0) setVideoRatio(w / h);
+            }}
+          />
           {ghostUrl && <img src={ghostUrl} alt="" className={styles.ghost} style={{ opacity: outline }} draggable={false} />}
           <svg className={styles.overlay} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
             <rect x={roi.x * 100} y={roi.y * 100} width={roi.w * 100} height={roi.h * 100} className={styles.roiShade} />

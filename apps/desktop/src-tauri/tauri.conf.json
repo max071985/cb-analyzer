@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: blob:; font-src 'self' data:; media-src 'self' mediastream: blob:; connect-src ipc: http://ipc.localhost 'self'; object-src 'none'; base-uri 'self'; form-action 'none'"
     }
   },
   "bundle": {
@@ -31,6 +31,22 @@
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/icon.ico"
-    ]
+    ],
+    "resources": {
+      "../../../docs/user-manual.html": "manual/user-manual.html",
+      "../../../docs/user-manual.ru.html": "manual/user-manual.ru.html",
+      "../../../docs/manual.css": "manual/manual.css",
+      "../../../docs/user-manual.md": "manual/user-manual.md",
+      "../../../docs/user-manual.ru.md": "manual/user-manual.ru.md",
+      "../../../docs/screenshots/en/*": "manual/screenshots/en/",
+      "../../../docs/screenshots/ru/*": "manual/screenshots/ru/",
+      "../../../themes/*.cbtheme": "themes/"
+    },
+    "windows": {
+      "nsis": {
+        "languages": ["English", "Russian"],
+        "displayLanguageSelector": true
+      }
+    }
   }
 }

@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CB Analyzer — Руководство пользователя и учебное пособие</title>
+  <link rel="stylesheet" href="manual.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">CB</span>
+      <span>CB Analyzer</span>
+      <span class="pill">Автономное руководство · v0.1</span>
+    </div>
+    <div class="top-actions">
+      <nav class="lang-switch" aria-label="Язык">
+        <a href="user-manual.html">English</a>
+        <span class="active">Русский</span>
+      </nav>
+      <button type="button" class="theme-btn" id="themeBtn">Тёмная тема</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="toc" aria-label="Содержание">
+      <p class="toc-title">Содержание</p>
+      <ol>
+        <li><a href="#philosophy">1. Философия интерфейса</a></li>
+        <li><a href="#mechanics">2. Как это работает</a></li>
+        <li><a href="#workspace">3. Рабочее окно и старт</a></li>
+        <li><a href="#boards">4. Платы, эталоны и зоны</a></li>
+        <li><a href="#tutorial">5. Пошаговая проверка</a></li>
+        <li><a href="#manual-align">6. Ручное совмещение</a></li>
+        <li><a href="#live-aim">7. Наведение камеры</a></li>
+        <li><a href="#settings">8. Настройки и темы</a></li>
+        <li><a href="#shortcuts">9. Горячие клавиши</a></li>
+        <li><a href="#cli">10. Консоль и неполадки</a></li>
+      </ol>
+    </aside>
+
+    <main class="doc">
+      <section class="hero">
+        <div class="hero-pills">
+          <span class="badge-hot">Перегрев: КЗ и перегрузки</span>
+          <span class="badge-cold">Недогрев: обесточенные шины</span>
+          <span class="badge-ok">100% офлайн · FLIR C5</span>
+        </div>
+        <h1>CB Analyzer — Руководство пользователя и учебное пособие</h1>
+        <p class="hero-lead">
+          Автономное рабочее место для Windows, сравнивающее радиометрические тепловые снимки включённых печатных плат с эталонами исправных плат.
+        </p>
+        <div class="summary-grid">
+          <div class="summary-card">
+            <strong>Точные градусы °C</strong>
+            <p>Читает сырые 16-битные данные FFF и чистое 640×480 RGB напрямую из R-JPEG FLIR.</p>
+          </div>
+          <div class="summary-card">
+            <strong>Защита от параллакса</strong>
+            <p>Двухэтапное совмещение RGB + ИК и огибающая 3×3 убирают ложные скачки на краях.</p>
+          </div>
+          <div class="summary-card">
+            <strong>Удобно за столом</strong>
+            <p>Один экран, спокойный интерфейс, Drag &amp; Drop, слежение за папкой и RU/EN клавиши.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="philosophy">
+        <h2>1. Философия обновлённого интерфейса</h2>
+        <p>Новый интерфейс построен вокруг одного главного правила: <strong>единственный яркий цвет на экране — это тепло.</strong></p>
+        <ul>
+          <li><strong>Один рабочий экран:</strong> изображение платы занимает максимум пространства; верхняя панель и панель находок остаются нейтральными, чтобы перегревы (красный/оранжевый) и недогревы (синий) сразу выделялись.</li>
+          <li><strong>Одна главная кнопка за раз:</strong> элементы управления появляются только тогда, когда они нужны.</li>
+          <li><strong>Простые термины:</strong> <em>плата</em> (профиль), <em>эталон</em> (снимок исправной платы), <em>снимок</em> (проверяемая плата), <em>С рук</em> / <em>Штатив</em> (режим съёмки).</li>
+          <li><strong>100% автономность:</strong> профили плат, эталоны, история и темы хранятся локально на ПК.</li>
+          <li><strong>Двуязычность (EN / RU):</strong> язык переключается в <strong>Настройках</strong>; горячие клавиши работают в любой раскладке клавиатуры.</li>
+        </ul>
+      </section>
+
+      <section class="sec" id="mechanics">
+        <h2>2. Как работает CB Analyzer (основные механизмы)</h2>
+
+        <div class="diagram">
+          <svg viewBox="0 0 760 155" role="img" aria-label="Схема обработки: извлечение FFF, совмещение, огибающая 3x3 и отклонения">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--muted)" />
+              </marker>
+            </defs>
+            <g fill="var(--bg)" stroke="var(--line)" stroke-width="1.5">
+              <rect x="10" y="20" width="155" height="112" rx="8" />
+              <rect x="202" y="20" width="165" height="112" rx="8" />
+              <rect x="404" y="20" width="165" height="112" rx="8" />
+              <rect x="606" y="20" width="144" height="112" rx="8" />
+            </g>
+            <g stroke="var(--muted)" stroke-width="1.8" marker-end="url(#arr)">
+              <line x1="165" y1="76" x2="198" y2="76" />
+              <line x1="367" y1="76" x2="400" y2="76" />
+              <line x1="569" y1="76" x2="602" y2="76" />
+            </g>
+            <g font-family="var(--font)" fill="var(--text)" text-anchor="middle">
+              <text x="87" y="45" font-size="13" font-weight="600">1. FLIR R-JPEG</text>
+              <text x="87" y="68" font-size="11.5" fill="var(--muted)">APP1 FLIR\0 FFF</text>
+              <text x="87" y="87" font-size="11.5" fill="var(--muted)">160×120 16-бит → °C</text>
+              <text x="87" y="106" font-size="11.5" fill="var(--muted)">Чистый RGB 640×480</text>
+
+              <text x="284" y="45" font-size="13" font-weight="600">2. Совмещение</text>
+              <text x="284" y="68" font-size="11.5" fill="var(--muted)">RootSIFT + RANSAC</text>
+              <text x="284" y="87" font-size="11.5" fill="var(--muted)">Проекция PiPInfo</text>
+              <text x="284" y="106" font-size="11.5" fill="var(--muted)">Доводка ±3 px</text>
+
+              <text x="486" y="45" font-size="13" font-weight="600">3. Огибающая 3×3</text>
+              <text x="486" y="68" font-size="11.5" fill="var(--muted)">Допуск [g_min, g_max]</text>
+              <text x="486" y="87" font-size="11.5" fill="var(--muted)">Сдвиг median_delta</text>
+              <text x="486" y="106" font-size="11.5" fill="var(--muted)">8-связные области</text>
+
+              <text x="678" y="45" font-size="13" font-weight="600">4. Отклонения</text>
+              <text x="678" y="68" font-size="11.5" fill="var(--hot)">Перегрев / Недогрев</text>
+              <text x="678" y="87" font-size="11.5" fill="var(--muted)">Зоны и подсказки</text>
+              <text x="678" y="106" font-size="11.5" fill="var(--cold)">Связь Лиц./Обр.</text>
+            </g>
+          </svg>
+          <div class="diagram-cap">Полный конвейер радиометрического анализа в CB Analyzer.</div>
+        </div>
+
+        <h3>2.1 Зачем нужно извлечение радиометрических данных FFF</h3>
+        <p>Когда <strong>Teledyne FLIR C5</strong> сохраняет снимок (<code>FLIRxxxx.jpg</code>), видимая картинка на экране камеры сжата с потерями, автоподстроена по диапазону и перекрыта шкалой/значками. CB Analyzer игнорирует её и декодирует встроенный контейнер <strong>APP1 <code>FLIR\0</code> FFF</strong>:</p>
+        <ul>
+          <li><strong>Сырой 16-битный тепловой кадр (<code>160×120</code>):</strong> переводится в точные градусы <strong>°C</strong> по калибровочным константам Планка (<code>R1, R2, B, F, O</code>), излучательной способности и отражённой температуре.</li>
+          <li><strong>Чистый RGB-кадр (<code>640×480</code>):</strong> фото без наложений для поиска ключевых точек и наложения тепла.</li>
+          <li><strong>Привязка (<code>PiPInfo</code>):</strong> масштаб <code>Real2IR</code> и сдвиг <code>(OffsetX, OffsetY)</code> между ИК и видимой камерами.</li>
+        </ul>
+
+        <div class="callout important">
+          <div class="callout-title">Почему экранная картинка камеры скрывает дефекты</div>
+          <p>Шкала на экране камеры может обрезаться на <span class="temp">33,1 °C</span>, тогда как радиометрический слой показывает <span class="temp">55,6 °C</span> — или автоподстройка окрасит обесточенную шину <span class="temp">25,6 °C</span> в ярко-жёлтый цвет при эталоне <span class="temp">38,2 °C</span>.</p>
+        </div>
+
+        <h3>2.2 Двухэтапное совмещение («С рук» и «Штатив»)</h3>
+        <ol>
+          <li><strong>Этап 1 — Гомография по RGB:</strong> находит признаки RootSIFT и строит гомографию RANSAC, переносимую в тепловые координаты через <code>PiPInfo</code>. Режим <strong>С рук</strong> допускает масштаб <code>0,85–1,18×</code> и сдвиг до <code>120 px</code>; <strong>Штатив</strong> требует <code>0,94–1,06×</code>, сдвиг <code>≤ 45 px</code>, ошибку <code>≤ 2,0 px</code> и <code>≥ 12</code> инлаеров.</li>
+          <li><strong>Этап 2 — Тепловая доводка параллакса:</strong> быстрый поиск сдвига <code>±3 px</code> по усечённой L1-метрике внутри области платы убирает остаточный параллакс линз без смещения к локальным горячим точкам.</li>
+        </ol>
+
+        <h3>2.3 Пространственная огибающая 3×3 и сквозная корреляция</h3>
+        <p>Рядом с горячей микросхемой температура может падать на <span class="temp">~14 °C</span> на один пиксель. Вместо прямого вычитания CB Analyzer сравнивает каждый пиксель в области платы с окрестностью <code>3×3</code> эталона <code>[g_min, g_max]</code> — как напрямую, так и с поправкой на общий сдвиг <code>median_delta</code>. Мелкие шумы меньше <code>4 px</code> отсекаются. Если проверены обе стороны платы, координата X обратной стороны зеркалится (<code>1.0 − x</code>) для сквозного связывания перегревов.</p>
+      </section>
+
+      <section class="sec" id="workspace">
+        <h2>3. Рабочее окно и быстрый старт</h2>
+        <figure class="shot">
+          <img src="screenshots/ru/01-ready.png" alt="Экран готовности CB Analyzer">
+          <figcaption>Рис. 1 — Экран готовности: верхняя панель (выбор платы, Лицевая/Обратная, Наведение, Настройки) и центральная область загрузки снимка.</figcaption>
+        </figure>
+        <ul>
+          <li><strong>Верхняя панель (48 px):</strong> выбор платы, переключатель <strong>Лицевая | Обратная</strong>, активные индикаторы (<em>Слежу за &lt;папкой&gt;</em>, <em>Прогрев м:сс</em>), <strong>Наведение</strong> и <strong>Настройки</strong> (<kbd>Ctrl</kbd>+<kbd>,</kbd>).</li>
+          <li><strong>Drag &amp; Drop в любое место окна:</strong> перетащите <code>.jpg</code>/<code>.jpeg</code> для проверки (или задания эталона, если его ещё нет), <code>.cbprofile</code> для импорта платы или <code>.cbtheme</code> для установки темы.</li>
+        </ul>
+        <div class="callout note">
+          <div class="callout-title">Демо-данные при первом запуске</div>
+          <p>Если база пуста и рядом есть папка <code>raw-data/</code>, программа автоматически загружает <strong>Default PCB (FLIR C5) Rev A</strong> с эталонами лицевой (<code>FLIR0024.jpg</code>) и обратной (<code>FLIR0026.jpg</code>) сторон.</p>
+        </div>
+      </section>
+
+      <section class="sec" id="boards">
+        <h2>4. Настройка плат, эталонов и зон</h2>
+        <h3>4.1 Выбор, импорт и экспорт плат</h3>
+        <p>Нажмите на название платы слева сверху, чтобы переключить, найти (поиск появляется от 7 плат), создать, изменить или передать архив <code>.cbprofile</code>.</p>
+        <figure class="shot">
+          <img src="screenshots/ru/02-board-picker.png" alt="Список плат">
+          <figcaption>Рис. 2 — Список плат со статусом эталонов, кнопкой редактирования, созданием, импортом и экспортом.</figcaption>
+        </figure>
+
+        <h3 id="golden-reference">4.2 Создание и замена собственного эталона (золотого образца)</h3>
+        <p>Вы можете создать <strong>Эталон</strong> («золотой образец») из любого радиометрического снимка заведомо исправной платы. Поскольку все дальнейшие проверки сравниваются именно с ним, аккуратно снятый эталон экономит время при каждом ремонте.</p>
+        <div class="steps">
+          <div class="step">
+            <span class="step-num">1</span>
+            <div>
+              <h3>Памятка по съёмке эталона</h3>
+              <ul>
+                <li><strong>Заведомо исправная плата:</strong> подайте те же напряжение питания, ограничение тока и нагрузку, что и при ремонте.</li>
+                <li><strong>Тепловая стабилизация:</strong> дайте плате прогреться (например, <code>60 с</code> или дольше при массивных радиаторах) и укажите это время в <strong>Обнаружение → Прогрев</strong>.</li>
+                <li><strong>Ровный ракурс и дистанция:</strong> держите FLIR C5 перпендикулярно плате (или на штативе), чтобы <strong>вся плата</strong> была в кадре с небольшим запасом по краям — это сохраняет ближний параллакс ИК/RGB.</li>
+                <li><strong>Матовый фон:</strong> используйте матовый антистатический коврик без бликов ламп на разъёмах и металлических экранах.</li>
+                <li><strong>Обе стороны (по желанию):</strong> сохраните <code>FLIRxxxx.jpg</code> для <strong>Лицевой</strong> и <strong>Обратной</strong> сторон для сквозной корреляции.</li>
+              </ul>
+            </div>
+          </div>
+          <div class="step">
+            <span class="step-num">2</span>
+            <div>
+              <h3>Как добавить или заменить эталон в CB Analyzer</h3>
+              <ul>
+                <li><strong>Способ А — Новая плата:</strong> список плат → <strong>Новая плата</strong> → введите <strong>Название</strong> и <strong>Ревизию</strong> → выберите <strong>Лицевая</strong> или <strong>Обратная</strong> → нажмите <strong>Выбрать снимок</strong> и укажите <code>FLIRxxxx.jpg</code>.</li>
+                <li><strong>Способ Б — Пустая сторона на главном экране:</strong> если у стороны ещё нет эталона, нажмите <strong>Выбрать эталон</strong> (<kbd>O</kbd>) или перетащите <strong>один</strong> файл <code>.jpg</code> в окно (групповое перетаскивание блокируется, чтобы программа не гадала, какой снимок эталонный).</li>
+                <li><strong>Способ В — Замена эталона:</strong> список плат → карандаш (<strong>Изменить</strong>) → выберите <strong>Лицевая</strong> или <strong>Обратная</strong> → нажмите <strong>Заменить</strong> и выберите новый <code>FLIRxxxx.jpg</code> (кэш проверок этой стороны очищается автоматически).</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="callout tip">
+          <div class="callout-title">Сразу после загрузки эталона</div>
+          <p>Обведите <strong>Область платы</strong> (без стола, кабелей и рамок), закройте блестящие детали зонами <strong>Игнорировать</strong>, разметьте <strong>Компоненты</strong>, задайте <strong>Прогрев</strong> и пороги, нажмите <strong>Сохранить</strong> и при необходимости выгрузите <code>.cbprofile</code> через <strong>Экспортировать</strong>.</p>
+        </div>
+
+        <h3>4.3 Редактор платы</h3>
+        <figure class="shot">
+          <img src="screenshots/ru/03-board-editor.png" alt="Редактор платы с зонами и настройками обнаружения">
+          <figcaption>Рис. 3 — Редактор платы: Область платы, зона компонента (U1 Силовая ИС), зона исключения (Металл. скоба) и пороги обнаружения.</figcaption>
+        </figure>
+        <ul>
+          <li><strong>Выбор:</strong> клик выбирает, перетаскивание двигает, углы меняют размер, стрелки клавиатуры сдвигают (<kbd>Shift</kbd>+стрелка — крупнее), <kbd>Delete</kbd> удаляет зону.</li>
+          <li><strong>Область платы (зелёная):</strong> проверяемая область на <strong>обеих сторонах</strong> (исключает стол, провода и края оснастки).</li>
+          <li><strong>Компонент (янтарная):</strong> именованный узел; находки внутри сообщаются под этим именем.</li>
+          <li><strong>Игнорировать (красный пунктир):</strong> маска для блестящего металла или штатно горячих деталей на данной стороне.</li>
+          <li><strong>Обнаружение:</strong> режим съёмки по умолчанию, время <strong>Прогрева</strong>, <strong>Порог перегрева</strong> (по умолчанию <span class="temp">4,5 °C</span>) и <strong>Порог недогрева</strong> (вводится с минусом, по умолчанию <span class="temp">−4,5 °C</span>).</li>
+        </ul>
+      </section>
+
+      <section class="sec" id="tutorial">
+        <h2>5. Пошаговое руководство по проверке</h2>
+        <div class="steps">
+          <div class="step">
+            <span class="step-num">1</span>
+            <div>
+              <h3>Подготовка и съёмка</h3>
+              <p>Выберите плату и сторону. При необходимости запустите таймер <strong>Прогрева</strong>, выберите режим <strong>С рук</strong> или <strong>Штатив</strong>, затем откройте (<kbd>O</kbd>), перетащите R-JPEG или включите <strong>Следить за папкой</strong>.</p>
+            </div>
+          </div>
+          <div class="step">
+            <span class="step-num">2</span>
+            <div>
+              <h3>Чтение вердикта и перегревов</h3>
+              <p>Нажмите на строку в списке (или <kbd>↑</kbd>/<kbd>↓</kbd>), чтобы приблизить находку и увидеть температуры, площадь, подсказки и сквозную ссылку. Наведите курсор на любое место платы для мгновенного замера под указателем.</p>
+            </div>
+          </div>
+        </div>
+
+        <figure class="shot">
+          <img src="screenshots/ru/04-inspect-hot.png" alt="Перегрев и температурный щуп">
+          <figcaption>Рис. 4 — Перегрев в зоне U1 Силовая ИС (+25,2 °C вне допуска, пик 53,9 °C), увеличение 3.0×, плавающий щуп и ссылка на обратную сторону.</figcaption>
+        </figure>
+
+        <div class="steps">
+          <div class="step">
+            <span class="step-num">3</span>
+            <div>
+              <h3>Слои изображения и проверка совмещения</h3>
+              <p>Клавиши <kbd>1</kbd>–<kbd>5</kbd> переключают слои: <strong>Нагрев</strong>, <strong>Разница</strong>, <strong>Тепловой</strong>, <strong>Эталон</strong> и <strong>Сравнение</strong>. Раскройте <strong>Совмещение</strong> и <strong>Недавние</strong> в панели для проверки точности привязки и истории.</p>
+            </div>
+          </div>
+        </div>
+
+        <figure class="shot">
+          <img src="screenshots/ru/05-inspect-difference.png" alt="Слой Разница и детали совмещения">
+          <figcaption>Рис. 5 — Слой «Разница» (шкала от −20 до +20 °C) и раскрытые метрики совмещения (83%, 49 из 53 совпадений, ошибка 1,18 px).</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="screenshots/ru/06-inspect-compare.png" alt="Слой Сравнение со шторкой">
+          <figcaption>Рис. 6 — Интерактивная шторка «Сравнение» между термограммами Эталона (слева) и Снимка (справа).</figcaption>
+        </figure>
+
+        <div class="steps">
+          <div class="step">
+            <span class="step-num">4</span>
+            <div>
+              <h3>Недогревы, исправные платы и экспорт отчёта</h3>
+              <p>Недогревы отмечаются синим с отрицательной дельтой и подсказками по цепям питания. Автономный HTML/PNG-отчёт сохраняется через меню <strong>Ещё (…) → Сохранить отчёт</strong> или <kbd>Ctrl</kbd>+<kbd>E</kbd>.</p>
+            </div>
+          </div>
+        </div>
+
+        <figure class="shot">
+          <img src="screenshots/ru/07-inspect-cold.png" alt="Недогрев и общий сдвиг">
+          <figcaption>Рис. 7 — Обесточенная шина (−12,0 °C: 25,6 °C против 38,2 °C) с предупреждением об общем охлаждении платы и подсказками.</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="screenshots/ru/08-inspect-clear.png" alt="Подозрительных мест не найдено">
+          <figcaption>Рис. 8 — Вердикт для исправной платы: «Подозрительных мест не найдено — Нагрев не выходит за пороги. Больше эта проверка ничего не утверждает.»</figcaption>
+        </figure>
+      </section>
+
+      <section class="sec" id="manual-align">
+        <h2>6. Ручное совмещение по 4 точкам</h2>
+        <p>Если плата сильно повреждена, обгорела или снята под большим углом — или при предупреждении <strong>Совмещение ненадёжное</strong> — откройте <strong>Совместить вручную</strong>.</p>
+        <figure class="shot">
+          <img src="screenshots/ru/09-manual-align.png" alt="Ручное совмещение по 4 точкам">
+          <figcaption>Рис. 9 — Разметка четырёх углов на Снимке и Эталоне. Точки можно перетаскивать, двигать стрелками или отменять по Ctrl+Z.</figcaption>
+        </figure>
+      </section>
+
+      <section class="sec" id="live-aim">
+        <h2>7. Живой помощник наведения (Наведение)</h2>
+        <p>Когда FLIR C5 подключён по USB-C как UVC-камера, нажмите <strong>Наведение</strong> в верхней панели, чтобы совместить камеру с контуром эталона до нажатия спуска.</p>
+        <figure class="shot">
+          <img src="screenshots/ru/10-live-aim.png" alt="Режим живого наведения">
+          <figcaption>Рис. 10 — Режим «Наведение»: контур эталона, рамка области платы, переключатель С рук/Штатив, ползунок прозрачности и звук.</figcaption>
+        </figure>
+      </section>
+
+      <section class="sec" id="settings">
+        <h2>8. Настройки, язык и темы оформления</h2>
+        <p>Нажмите <kbd>Ctrl</kbd>+<kbd>,</kbd> или шестерёнку, чтобы переключить <strong>English / Русский</strong>, выбрать встроенную тему (<em>Системная, Bench, Graphite, Solder mask, Violet, High contrast</em>), установить файл <code>.cbtheme</code> или сохранить копию для редактирования.</p>
+        <figure class="shot">
+          <img src="screenshots/ru/11-settings-themes.png" alt="Окно настроек и тем">
+          <figcaption>Рис. 11 — Настройки: встроенные темы, установленная тема Kapton, кнопка «Сохранить копию…» и переключатель языка.</figcaption>
+        </figure>
+        <div class="callout tip">
+          <div class="callout-title">Палитры измерений не зависят от темы</div>
+          <p>Темы меняют только интерфейс окна. Термограммы и карты разницы всегда используют фиксированные научные палитры (Ironbow и сине-красную шкалу).</p>
+        </div>
+        <figure class="shot">
+          <img src="screenshots/ru/12-theme-soldermask.png" alt="Тёмная тема Solder mask">
+          <figcaption>Рис. 12 — Тёмная тема Solder mask с золотым акцентом и чёткими тепловыми маркерами.</figcaption>
+        </figure>
+      </section>
+
+      <section class="sec" id="shortcuts">
+        <h2>9. Горячие клавиши</h2>
+        <p>Сочетания привязаны к физическим клавишам (<code>event.code</code>) и одинаково работают в русской и английской раскладках.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Контекст</th><th>Клавиши</th><th>Действие</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Везде</td><td><kbd>Ctrl</kbd> + <kbd>,</kbd></td><td>Открыть Настройки</td></tr>
+              <tr><td>Проверка</td><td><kbd>O</kbd></td><td>Выбрать снимок (или эталон, если его нет)</td></tr>
+              <tr><td>Проверка</td><td><kbd>F</kbd></td><td>Переключить сторону платы (Лицевая / Обратная)</td></tr>
+              <tr><td>Результат</td><td><kbd>1</kbd> – <kbd>5</kbd></td><td>Переключить слой (Нагрев, Разница, Тепловой, Эталон, Сравнение)</td></tr>
+              <tr><td>Результат</td><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>Выбрать предыдущее / следующее отклонение</td></tr>
+              <tr><td>Результат</td><td><kbd>Esc</kbd></td><td>Снять выделение и сбросить масштаб</td></tr>
+              <tr><td>Результат</td><td><kbd>Ctrl</kbd> + <kbd>E</kbd></td><td>Сохранить HTML-отчёт</td></tr>
+              <tr><td>Шторка сравнения</td><td><kbd>←</kbd> / <kbd>→</kbd> (<kbd>Shift</kbd> = 10%)</td><td>Двигать границу (<kbd>Home</kbd> / <kbd>End</kbd> — к краям)</td></tr>
+              <tr><td>Ручное совмещение</td><td><kbd>Ctrl</kbd> + <kbd>Z</kbd></td><td>Отменить последнюю точку угла</td></tr>
+              <tr><td>Ручное и редактор</td><td>Стрелки / <kbd>Delete</kbd></td><td>Подвинуть точку или зону; удалить выбранную зону</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="sec" id="cli">
+        <h2>10. Консольная утилита (cb-cli) и неполадки</h2>
+        <pre><code>cb-cli inspect raw-data\FLIR0028.jpg --extract-dir out\f28
+cb-cli compare --golden raw-data\FLIR0024.jpg --uut raw-data\FLIR0028.jpg --side front --mode handheld --out reports\check
+cb-cli demo-suite --raw-dir raw-data --out reports\demo</code></pre>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Симптом</th><th>Причина</th><th>Решение</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Не удалось сравнить этот снимок</strong></td><td>Обычный JPEG без метаданных <code>APP1 FLIR\0</code></td><td>Используйте оригинальные файлы <code>FLIRxxxx.jpg</code> с камеры FLIR C5.</td></tr>
+              <tr><td><strong>Совмещение ненадёжное</strong></td><td>Сильный угол, смаз, повреждения или режим «Штатив» с рук</td><td>Используйте <strong>Совместить вручную</strong>, режим <strong>С рук</strong> или переснимите всю плату.</td></tr>
+              <tr><td><strong>Общий температурный сдвиг</strong></td><td>Изменилась температура в комнате или время прогрева</td><td>Используйте таймер <strong>Прогрев</strong> для одинакового времени под нагрузкой.</td></tr>
+              <tr><td><strong>Ложные перегревы на металле</strong></td><td>Блики на экранах или разъёмах</td><td>Закройте блестящие участки маской <strong>Игнорировать</strong> в редакторе платы.</td></tr>
+              <tr><td><strong>Камера не найдена</strong></td><td>Отключена, спит или занята другой программой</td><td>Подключите по USB-C, разбудите, закройте видеоприложения и нажмите <strong>Запустить камеру</strong>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Увеличенный снимок">
+    <button type="button" class="lightbox-close" id="lbClose" aria-label="Закрыть">&times;</button>
+    <div class="lightbox-inner">
+      <img id="lbImg" src="" alt="">
+      <div class="lightbox-cap" id="lbCap"></div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const btn = document.getElementById("themeBtn");
+      const KEY = "cb-manual-theme";
+      const apply = (t) => {
+        if (t === "dark") root.setAttribute("data-theme", "dark");
+        else root.removeAttribute("data-theme");
+        btn.textContent = t === "dark" ? "Светлая тема" : "Тёмная тема";
+      };
+      apply(localStorage.getItem(KEY) || "light");
+      btn.addEventListener("click", () => {
+        const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        localStorage.setItem(KEY, next);
+        apply(next);
+      });
+
+      const lb = document.getElementById("lightbox");
+      const lbImg = document.getElementById("lbImg");
+      const lbCap = document.getElementById("lbCap");
+      const closeLb = () => lb.classList.remove("open");
+      document.querySelectorAll("figure.shot img").forEach((img) => {
+        img.addEventListener("click", () => {
+          lbImg.src = img.src;
+          lbImg.alt = img.alt;
+          lbCap.textContent = img.closest("figure")?.querySelector("figcaption")?.textContent || "";
+          lb.classList.add("open");
+        });
+      });
+      document.getElementById("lbClose").addEventListener("click", closeLb);
+      lb.addEventListener("click", (e) => { if (e.target === lb) closeLb(); });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLb(); });
+
+      const links = Array.from(document.querySelectorAll(".toc a"));
+      const obs = new IntersectionObserver((entries) => {
+        for (const en of entries) {
+          if (en.isIntersecting) {
+            links.forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#" + en.target.id));
+          }
+        }
+      }, { rootMargin: "-20% 0px -70% 0px" });
+      document.querySelectorAll("section.sec[id]").forEach((s) => obs.observe(s));
+    })();
+  </script>
+</body>
+</html>

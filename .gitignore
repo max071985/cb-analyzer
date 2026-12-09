@@ -6,3 +6,16 @@ Thumbs.db
 node_modules/
 dist/
 /.claude/
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.db
+*.db-wal
+*.db-shm
+/cb-analyzer-data/
+/portable.txt
+/cb-analyzer-portable
+*.tmp

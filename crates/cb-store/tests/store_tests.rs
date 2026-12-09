@@ -1,7 +1,7 @@
 use cb_core::{
     AlignmentMode, BoardProfile, BoardSide, align_to_golden, analyze_aligned_board,
 };
-use cb_store::Store;
+use cb_store::{Store, StoreError};
 use std::path::PathBuf;
 
 fn raw_path(name: &str) -> PathBuf {
@@ -70,6 +70,28 @@ fn store_crud_golden_inspection_and_bundle_roundtrip() {
         .expect("import bundle");
     assert_eq!(imported.profile.id, prof.id);
     assert!(imported.golden_front_file.is_some());
+
+    // Security validations: reject traversal blob names and unsupported bundle versions
+    assert!(matches!(
+        store.blob_path("../evil.jpg"),
+        Err(StoreError::Validation(_))
+    ));
+    let bad_bundle = tmp.join("bad_ver.cbprofile");
+    std::fs::write(
+        &bad_bundle,
+        serde_json::to_string(&serde_json::json!({
+            "version": 99,
+            "profile": prof,
+            "golden_front_b64": null,
+            "golden_back_b64": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        store.import_profile_bundle(&bad_bundle),
+        Err(StoreError::Validation(_))
+    ));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

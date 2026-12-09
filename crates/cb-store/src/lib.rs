@@ -4,16 +4,19 @@
 #![forbid(unsafe_code)]
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use cb_core::flir::decode_flir_rjpeg_bytes;
+use cb_core::flir::{MAX_CAPTURE_BYTES, decode_flir_rjpeg_bytes};
 use cb_core::{
     AlignmentMode, AnalysisReport, BoardProfile, BoardSide, CoreError, ThermalFrame,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
+
+pub const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -26,7 +29,7 @@ pub enum StoreError {
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
-    #[error("core error: {0}")]
+    #[error("{0}")]
     Core(#[from] CoreError),
 
     #[error("base64 decode error: {0}")]
@@ -34,6 +37,9 @@ pub enum StoreError {
 
     #[error("not found: {0}")]
     NotFound(String),
+
+    #[error("validation error: {0}")]
+    Validation(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +112,19 @@ impl Store {
 
     pub fn blobs_dir(&self) -> &Path {
         &self.blobs_dir
+    }
+
+    /// Validates a stored blob filename and returns its path under `blobs_dir`.
+    pub fn blob_path(&self, blob_name: &str) -> Result<PathBuf, StoreError> {
+        if blob_name.is_empty()
+            || blob_name.len() > 200
+            || blob_name == "."
+            || blob_name == ".."
+            || blob_name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+        {
+            return Err(StoreError::Validation("invalid blob filename".into()));
+        }
+        Ok(self.blobs_dir.join(blob_name))
     }
 
     pub fn list_profiles(&self) -> Result<Vec<ProfileRecord>, StoreError> {
@@ -216,7 +235,22 @@ impl Store {
             format!("{profile_id}_{side:?}.jpg"),
             rec.profile.emissivity_override,
         )?;
-        let blob_name = format!("golden_{}_{}.jpg", profile_id, Uuid::new_v4());
+        let safe_id: String = profile_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe_id = if safe_id.is_empty() {
+            "profile".to_string()
+        } else {
+            safe_id
+        };
+        let blob_name = format!("golden_{}_{}.jpg", safe_id, Uuid::new_v4());
         std::fs::write(self.blobs_dir.join(&blob_name), rjpeg_bytes)?;
         let now = now_iso();
         let sql = match side {
@@ -242,7 +276,7 @@ impl Store {
             BoardSide::Back => rec.golden_back_file,
         }
         .ok_or_else(|| StoreError::NotFound(format!("golden {side:?} for {profile_id}")))?;
-        let bytes = std::fs::read(self.blobs_dir.join(&blob))?;
+        let bytes = std::fs::read(self.blob_path(&blob)?)?;
         let frame = decode_flir_rjpeg_bytes(&bytes, blob, rec.profile.emissivity_override)?;
         Ok(frame)
     }
@@ -321,11 +355,11 @@ impl Store {
     ) -> Result<(), StoreError> {
         let rec = self.get_profile(profile_id)?;
         let gf_b64 = match rec.golden_front_file {
-            Some(ref f) => Some(B64.encode(std::fs::read(self.blobs_dir.join(f))?)),
+            Some(ref f) => Some(B64.encode(std::fs::read(self.blob_path(f)?)?)),
             None => None,
         };
         let gb_b64 = match rec.golden_back_file {
-            Some(ref f) => Some(B64.encode(std::fs::read(self.blobs_dir.join(f))?)),
+            Some(ref f) => Some(B64.encode(std::fs::read(self.blob_path(f)?)?)),
             None => None,
         };
         let bundle = ProfileBundle {
@@ -342,15 +376,48 @@ impl Store {
         &self,
         bundle_path: impl AsRef<Path>,
     ) -> Result<ProfileRecord, StoreError> {
-        let text = std::fs::read_to_string(bundle_path)?;
+        let path = bundle_path.as_ref();
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() {
+            return Err(StoreError::Validation("bundle path is not a regular file".into()));
+        }
+        if meta.len() > MAX_BUNDLE_BYTES {
+            return Err(StoreError::Validation("profile bundle exceeds 64 MiB limit".into()));
+        }
+        let file = std::fs::File::open(path)?;
+        let mut raw = Vec::new();
+        file.take(MAX_BUNDLE_BYTES + 1).read_to_end(&mut raw)?;
+        if raw.len() as u64 > MAX_BUNDLE_BYTES {
+            return Err(StoreError::Validation("profile bundle exceeds 64 MiB limit".into()));
+        }
+        let text = String::from_utf8(raw)
+            .map_err(|_| StoreError::Validation("profile bundle is not valid UTF-8".into()))?;
         let bundle: ProfileBundle = serde_json::from_str(&text)?;
+        if bundle.version != 1 {
+            return Err(StoreError::Validation(format!(
+                "unsupported profile bundle version {}",
+                bundle.version
+            )));
+        }
         self.upsert_profile(&bundle.profile)?;
         if let Some(ref b64) = bundle.golden_front_b64 {
+            if b64.len() > (MAX_CAPTURE_BYTES as usize) * 2 {
+                return Err(StoreError::Validation("front reference exceeds size limit".into()));
+            }
             let bytes = B64.decode(b64)?;
+            if bytes.len() as u64 > MAX_CAPTURE_BYTES {
+                return Err(StoreError::Validation("front reference exceeds size limit".into()));
+            }
             self.set_golden_rjpeg(&bundle.profile.id, BoardSide::Front, &bytes)?;
         }
         if let Some(ref b64) = bundle.golden_back_b64 {
+            if b64.len() > (MAX_CAPTURE_BYTES as usize) * 2 {
+                return Err(StoreError::Validation("back reference exceeds size limit".into()));
+            }
             let bytes = B64.decode(b64)?;
+            if bytes.len() as u64 > MAX_CAPTURE_BYTES {
+                return Err(StoreError::Validation("back reference exceeds size limit".into()));
+            }
             self.set_golden_rjpeg(&bundle.profile.id, BoardSide::Back, &bytes)?;
         }
         self.get_profile(&bundle.profile.id)

@@ -141,11 +141,124 @@ impl BoardProfile {
     }
 
     pub fn validate(&self) -> Result<(), CoreError> {
-        if self.board_roi.w <= 0.0 || self.board_roi.h <= 0.0 {
+        let id = self.id.trim();
+        if id.is_empty() || id.chars().count() > 128 || id.chars().any(char::is_control) {
             return Err(CoreError::InvalidProfile(
-                "board_roi width and height must be positive".into(),
+                "profile id must be 1..=128 non-control characters".into(),
             ));
+        }
+        if self.name.chars().count() > 200 || self.name.chars().any(char::is_control) {
+            return Err(CoreError::InvalidProfile(
+                "profile name must be at most 200 non-control characters".into(),
+            ));
+        }
+        if self.revision.chars().count() > 120 || self.revision.chars().any(char::is_control) {
+            return Err(CoreError::InvalidProfile(
+                "profile revision must be at most 120 non-control characters".into(),
+            ));
+        }
+        validate_rect(&self.board_roi, "board_roi")?;
+        if !self.parallax_offset.0.is_finite()
+            || !self.parallax_offset.1.is_finite()
+            || !(-2000.0..=2000.0).contains(&self.parallax_offset.0)
+            || !(-2000.0..=2000.0).contains(&self.parallax_offset.1)
+        {
+            return Err(CoreError::InvalidProfile(
+                "parallax_offset must be finite and within -2000..=2000".into(),
+            ));
+        }
+        if let Some(e) = self.emissivity_override
+            && (!e.is_finite() || !(0.01..=1.0).contains(&e))
+        {
+            return Err(CoreError::InvalidProfile(
+                "emissivity_override must be finite and within 0.01..=1.0".into(),
+            ));
+        }
+        if let Some(v) = self.expected_voltage_v
+            && !v.is_finite()
+        {
+            return Err(CoreError::InvalidProfile(
+                "expected_voltage_v must be finite".into(),
+            ));
+        }
+        if let Some(c) = self.current_limit_a
+            && !c.is_finite()
+        {
+            return Err(CoreError::InvalidProfile(
+                "current_limit_a must be finite".into(),
+            ));
+        }
+        let th = &self.thresholds;
+        if !th.hot_abs_delta_c.is_finite()
+            || !th.hot_rel_delta_c.is_finite()
+            || !th.cold_abs_delta_c.is_finite()
+            || !th.cold_rel_delta_c.is_finite()
+            || !th.max_temp_alarm_c.is_finite()
+        {
+            return Err(CoreError::InvalidProfile(
+                "thresholds must be finite numbers".into(),
+            ));
+        }
+        if th.spatial_tolerance_px > 16 {
+            return Err(CoreError::InvalidProfile(
+                "spatial_tolerance_px must be at most 16".into(),
+            ));
+        }
+        if th.min_blob_pixels > 1_000_000 {
+            return Err(CoreError::InvalidProfile(
+                "min_blob_pixels must be at most 1_000_000".into(),
+            ));
+        }
+        if self.exclusion_zones.len() > 256 || self.functional_zones.len() > 256 {
+            return Err(CoreError::InvalidProfile(
+                "zone list exceeds 256 entries".into(),
+            ));
+        }
+        for z in self.exclusion_zones.iter().chain(self.functional_zones.iter()) {
+            let zid = z.id.trim();
+            if zid.is_empty() || zid.chars().count() > 128 || zid.chars().any(char::is_control) {
+                return Err(CoreError::InvalidProfile(
+                    "zone id must be 1..=128 non-control characters".into(),
+                ));
+            }
+            if z.name.chars().count() > 200 || z.name.chars().any(char::is_control) {
+                return Err(CoreError::InvalidProfile(
+                    "zone name must be at most 200 non-control characters".into(),
+                ));
+            }
+            if let Some(ref cc) = z.component_class
+                && cc.chars().count() > 120
+            {
+                return Err(CoreError::InvalidProfile(
+                    "zone component_class must be at most 120 characters".into(),
+                ));
+            }
+            if let Some(ref notes) = z.notes
+                && notes.chars().count() > 2000
+            {
+                return Err(CoreError::InvalidProfile(
+                    "zone notes must be at most 2000 characters".into(),
+                ));
+            }
+            validate_rect(&z.rect, "zone")?;
         }
         Ok(())
     }
+}
+
+fn validate_rect(r: &RectNorm, label: &str) -> Result<(), CoreError> {
+    if !r.x.is_finite()
+        || !r.y.is_finite()
+        || !r.w.is_finite()
+        || !r.h.is_finite()
+        || !(0.0..=1.0).contains(&r.x)
+        || !(0.0..=1.0).contains(&r.y)
+        || !(r.w > 0.0 && r.w <= 1.0)
+        || !(r.h > 0.0 && r.h <= 1.0)
+    {
+        return Err(CoreError::InvalidProfile(format!(
+            "{label} coordinates must be finite and normalized within 0..=1 with positive size"
+        )));
+    }
+    Ok(())
 }

@@ -1,20 +1,25 @@
+#![forbid(unsafe_code)]
+
 pub mod themes;
 pub mod watch;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use cb_core::flir::decode_flir_rjpeg_bytes;
+use cb_core::flir::{decode_flir_rjpeg_bytes, read_capture_file};
 use cb_core::{
     AlignmentMode, AlignmentResult, AnalysisReport, BoardProfile, BoardSide, LiveAlignmentScore,
-    RectNorm, ThermalFrame, ThroughBoardMatch, align_to_golden, align_with_manual_points,
-    analyze_aligned_board, correlate_front_back, encode_rgb_png_bytes, encode_rgba_png_bytes,
-    render_delta_image, render_edge_wireframe_rgba, render_heat_blend_rgb, render_thermal_image,
-    score_live_frame, write_comparison_report_html,
+    ThermalFrame, ThroughBoardMatch, align_to_golden, align_with_manual_points,
+    analyze_aligned_board, cap_dimensions, correlate_front_back, encode_rgb_png_bytes,
+    encode_rgba_png_bytes, recommended_render_scale, render_delta_image,
+    render_edge_wireframe_rgba, render_heat_blend_rgb, render_thermal_image, score_live_frame,
+    write_comparison_report_html,
 };
+#[cfg(debug_assertions)]
+use cb_core::RectNorm;
 use cb_store::{InspectionRecord, ProfileRecord, Store};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -143,7 +148,7 @@ fn load_golden(
             BoardSide::Back => rec.golden_back_file.clone(),
         }
         .ok_or_else(|| format!("This board has no {} reference yet", side_word(side)))?;
-        let path = store.blobs_dir().join(&blob);
+        let path = store.blob_path(&blob).map_err(err_text)?;
         (rec, path, blob)
     };
     let emissivity_bits = rec.profile.emissivity_override.map(f32::to_bits);
@@ -158,7 +163,7 @@ fn load_golden(
         }
         cache.generation(profile_id)
     };
-    let bytes = std::fs::read(&path).map_err(err_text)?;
+    let bytes = read_capture_file(&path).map_err(err_text)?;
     let frame = Arc::new(
         decode_flir_rjpeg_bytes(&bytes, blob.clone(), rec.profile.emissivity_override)
             .map_err(err_text)?,
@@ -232,18 +237,16 @@ pub fn build_golden_payload(
     frame: &ThermalFrame,
 ) -> Result<GoldenPreviewPayload, String> {
     let (min_c, max_c, median_c, p95_c) = frame.summary_stats();
-    let fov_rgb = frame.extract_thermal_fov_rgb(
-        record.profile.parallax_offset,
-        frame.visual_rgb.width(),
-        frame.visual_rgb.height(),
-    );
+    let (fov_w, fov_h) = cap_dimensions(frame.visual_rgb.width(), frame.visual_rgb.height(), 960);
+    let fov_rgb = frame.extract_thermal_fov_rgb(record.profile.parallax_offset, fov_w, fov_h);
+    let scale = recommended_render_scale(frame.thermal_width, frame.thermal_height);
     let thermal_img = render_thermal_image(
         &frame.temp_c,
         frame.thermal_width,
         frame.thermal_height,
         min_c,
         max_c,
-        4,
+        scale,
     );
     let wireframe = render_edge_wireframe_rgba(&fov_rgb);
 
@@ -271,9 +274,10 @@ pub fn build_inspection_payload(
     let t_min = report.stats.gold_min_c.min(report.stats.uut_min_c).min(20.0);
     let t_max = report.stats.gold_max_c.max(report.stats.uut_max_c).max(40.0);
 
-    let gold_img = render_thermal_image(&golden.temp_c, w, h, t_min, t_max, 4);
-    let uut_img = render_thermal_image(&aligned.aligned_uut_temp_c, w, h, t_min, t_max, 4);
-    let delta_img = render_delta_image(&report.env_delta_map, w, h, 20.0, 4);
+    let scale = recommended_render_scale(w, h);
+    let gold_img = render_thermal_image(&golden.temp_c, w, h, t_min, t_max, scale);
+    let uut_img = render_thermal_image(&aligned.aligned_uut_temp_c, w, h, t_min, t_max, scale);
+    let delta_img = render_delta_image(&report.env_delta_map, w, h, 20.0, scale);
     let blend_img = render_heat_blend_rgb(&aligned.aligned_uut_fov_rgb, report, w, h);
 
     Ok(InspectionPayload {
@@ -346,7 +350,7 @@ fn upload_golden_from_path(
     file_path: String,
     state: State<'_, AppState>,
 ) -> Result<GoldenPreviewPayload, String> {
-    let bytes = std::fs::read(&file_path).map_err(err_text)?;
+    let bytes = read_capture_file(Path::new(&file_path)).map_err(err_text)?;
     let (record, frame) = lock(&state.store)
         .set_golden_rjpeg(&profile_id, side, &bytes)
         .map_err(err_text)?;
@@ -390,7 +394,7 @@ fn run_inspection_from_path(
     file_path: String,
     state: State<'_, AppState>,
 ) -> Result<InspectionPayload, String> {
-    let uut_bytes = std::fs::read(&file_path).map_err(err_text)?;
+    let uut_bytes = read_capture_file(Path::new(&file_path)).map_err(err_text)?;
     let src_name = PathBuf::from(&file_path)
         .file_name()
         .and_then(|s| s.to_str())
@@ -547,6 +551,9 @@ fn score_live_frame_b64(
     jpeg_b64: String,
     state: State<'_, AppState>,
 ) -> Result<LiveAlignmentScore, String> {
+    if jpeg_b64.len() > 16 * 1024 * 1024 {
+        return Err("live frame payload exceeds size limit".into());
+    }
     let raw_b64 = jpeg_b64.split(',').next_back().unwrap_or(&jpeg_b64);
     let img_bytes = B64.decode(raw_b64).map_err(err_text)?;
     let (rec, golden) = load_golden(&state, &profile_id, side)?;
@@ -642,6 +649,150 @@ fn export_theme(theme: themes::ThemeDef, out_path: String) -> Result<String, Str
         .map(|p| p.display().to_string())
 }
 
+#[tauri::command]
+fn open_manual(locale: String, app: AppHandle) -> Result<String, String> {
+    let filename = if locale == "ru" {
+        "user-manual.ru.html"
+    } else {
+        "user-manual.html"
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res) = app.path().resource_dir() {
+        candidates.push(res.join("manual").join(filename));
+    }
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    {
+        candidates.push(exe_dir.join("manual").join(filename));
+    }
+    #[cfg(debug_assertions)]
+    {
+        candidates.push(PathBuf::from("docs").join(filename));
+        candidates.push(PathBuf::from("../../docs").join(filename));
+        candidates.push(PathBuf::from("../../../docs").join(filename));
+    }
+    let path = candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .ok_or_else(|| "User manual file was not found.".to_string())?
+        .canonicalize()
+        .map_err(err_text)?;
+    if !path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("html"))
+    {
+        return Err("Invalid manual file type.".to_string());
+    }
+    let raw = path.display().to_string();
+    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("rundll32.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["url.dll,FileProtocolHandler", &clean])
+            .spawn()
+            .map_err(err_text)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&clean)
+            .spawn()
+            .map_err(err_text)?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&clean)
+            .spawn()
+            .map_err(err_text)?;
+    }
+
+    Ok(clean)
+}
+
+fn resolve_data_dir_from(
+    env_override: Option<PathBuf>,
+    exe_dir: Option<&Path>,
+    app_local: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(dir) = env_override.filter(|p| !p.as_os_str().is_empty()) {
+        return dir;
+    }
+    if let Some(ed) = exe_dir {
+        if ed.join("portable.txt").exists()
+            || ed.join("cb-analyzer-portable").exists()
+            || ed.join("data").join("cb_analyzer.db").exists()
+        {
+            return ed.join("data");
+        }
+    }
+    if let Some(dir) = app_local {
+        return dir;
+    }
+    exe_dir
+        .map(|d| d.join("data"))
+        .unwrap_or_else(|| PathBuf::from("cb-analyzer-data"))
+}
+
+fn resolve_data_dir(app: &AppHandle) -> PathBuf {
+    let env_override = std::env::var_os("CB_ANALYZER_DATA_DIR").map(PathBuf::from);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let app_local = app.path().app_local_data_dir().ok();
+    resolve_data_dir_from(env_override, exe_dir.as_deref(), app_local)
+}
+
+fn seed_bundled_themes_from(src_dirs: &[PathBuf], themes_dir: &Path) {
+    if themes_dir.exists() {
+        return;
+    }
+    if std::fs::create_dir_all(themes_dir).is_err() {
+        return;
+    }
+    for dir in src_dirs {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in rd.filter_map(Result::ok) {
+            let p = entry.path();
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case(themes::EXTENSION))
+            {
+                let _ = themes::install_theme_in(themes_dir, &p);
+            }
+        }
+    }
+}
+
+fn seed_bundled_themes(app: &AppHandle, themes_dir: &Path) {
+    let mut src_dirs = Vec::new();
+    if let Ok(res) = app.path().resource_dir() {
+        src_dirs.push(res.join("themes"));
+    }
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    {
+        src_dirs.push(exe_dir.join("themes"));
+    }
+    #[cfg(debug_assertions)]
+    {
+        src_dirs.push(PathBuf::from("themes"));
+        src_dirs.push(PathBuf::from("../../themes"));
+        src_dirs.push(PathBuf::from("../../../themes"));
+    }
+    seed_bundled_themes_from(&src_dirs, themes_dir);
+}
+
+#[cfg(debug_assertions)]
 fn preload_default_profile_if_empty(store: &Store) {
     if !store.list_profiles().map(|v| v.is_empty()).unwrap_or(false) {
         return;
@@ -687,12 +838,11 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let data_dir = app
-                .path()
-                .app_local_data_dir()
-                .unwrap_or_else(|_| PathBuf::from("./cb-analyzer-data"));
+            let data_dir = resolve_data_dir(app.handle());
             let themes_dir = data_dir.join("themes");
+            seed_bundled_themes(app.handle(), &themes_dir);
             let store = Store::open(&data_dir)?;
+            #[cfg(debug_assertions)]
             preload_default_profile_if_empty(&store);
             app.manage(AppState {
                 store: Mutex::new(store),
@@ -722,7 +872,88 @@ pub fn run() {
             install_theme,
             remove_theme,
             export_theme,
+            open_manual,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "cbdesktop-test-{}-{}-{name}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn resolve_data_dir_respects_env_portable_markers_and_app_local() {
+        let exe = tmp("exe");
+        let app_local = tmp("local");
+        let env_dir = tmp("env");
+
+        // 1. Default uses app_local_data_dir
+        assert_eq!(
+            resolve_data_dir_from(None, Some(&exe), Some(app_local.clone())),
+            app_local
+        );
+
+        // 2. Fallback when app_local is None uses exe_dir/data
+        assert_eq!(
+            resolve_data_dir_from(None, Some(&exe), None),
+            exe.join("data")
+        );
+
+        // 3. portable.txt switches to exe_dir/data even when app_local is Some
+        std::fs::write(exe.join("portable.txt"), b"").unwrap();
+        assert_eq!(
+            resolve_data_dir_from(None, Some(&exe), Some(app_local.clone())),
+            exe.join("data")
+        );
+        let _ = std::fs::remove_file(exe.join("portable.txt"));
+
+        // 4. Existing data/cb_analyzer.db switches to exe_dir/data
+        std::fs::create_dir_all(exe.join("data")).unwrap();
+        std::fs::write(exe.join("data").join("cb_analyzer.db"), b"").unwrap();
+        assert_eq!(
+            resolve_data_dir_from(None, Some(&exe), Some(app_local.clone())),
+            exe.join("data")
+        );
+
+        // 5. Env override wins over everything
+        assert_eq!(
+            resolve_data_dir_from(Some(env_dir.clone()), Some(&exe), Some(app_local)),
+            env_dir
+        );
+    }
+
+    #[test]
+    fn seed_bundled_themes_only_when_themes_dir_absent() {
+        let root = tmp("themes");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("kapton.cbtheme"),
+            r##"{"schema":1,"id":"kapton","name":"Kapton","appearance":"dark","colors":{"background":"#1a1206","text":"#f6ead2","accent":"#e8a33d"}}"##,
+        )
+        .unwrap();
+
+        seed_bundled_themes_from(&[src.clone()], &dst);
+        assert!(dst.join("kapton.cbtheme").exists());
+
+        // Second call when dst already exists does not overwrite or add
+        std::fs::remove_file(dst.join("kapton.cbtheme")).unwrap();
+        seed_bundled_themes_from(&[src], &dst);
+        assert!(!dst.join("kapton.cbtheme").exists());
+    }
 }

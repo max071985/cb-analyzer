@@ -28,7 +28,7 @@ export const strings = defineStrings({
     busyAlign: "Aligning by hand…",
     errInspect: "Could not compare this capture",
     errReference: "Could not save this reference",
-    errHint: "Check that it is a FLIR radiometric JPEG, then choose another capture.",
+    errHint: "Use an original unmodified radiometric capture (.jpg or .fff) from a FLIR thermal camera — screenshots and re-saved or chat-compressed images strip thermal data.",
     chooseAnother: "Choose another capture",
     lastResult: "Show the last result",
 
@@ -128,7 +128,7 @@ export const strings = defineStrings({
     busyAlign: "Совмещаю вручную…",
     errInspect: "Не удалось сравнить этот снимок",
     errReference: "Не удалось сохранить этот эталон",
-    errHint: "Убедитесь, что это радиометрический JPEG с FLIR, и выберите другой снимок.",
+    errHint: "Используйте оригинальный неизменённый радиометрический снимок (.jpg или .fff) с тепловизора FLIR — скриншоты и пересохранённые или пересланные через мессенджеры файлы теряют тепловые данные.",
     chooseAnother: "Выбрать другой снимок",
     lastResult: "Показать прошлый результат",
 
