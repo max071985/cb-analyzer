@@ -95,3 +95,38 @@
 .skipped li { display: flex; flex-direction: column; }
 .file { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
 .reason { font-size: var(--fs-xs); overflow-wrap: anywhere; }
+
+.updateHead { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); }
+.updateTitleWrap { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.updateTitleWrap .heading { margin: 0; }
+.ver { font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.updateStatus { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--muted); overflow-wrap: anywhere; }
+.updateErr { color: var(--hot); }
+.updateBox {
+  margin-top: var(--s3);
+  padding: var(--s3);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.updateTitle { font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+.updateMeta { font-size: var(--fs-xs); color: var(--muted); }
+.updateNotes {
+  margin: 0;
+  padding: var(--s2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.updateActions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s1); }

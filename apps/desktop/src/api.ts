@@ -11,6 +11,7 @@ import type {
   LiveAlignmentScore,
   ProfileRecord,
   ThroughBoardMatch,
+  UpdateCheckResult,
 } from "./types";
 import type { ThemeDef, ThemeList } from "./theme/types";
 
@@ -86,6 +87,9 @@ export const api = {
   exportTheme: (theme: ThemeDef, outPath: string) =>
     invoke<string>("export_theme", { theme, outPath }),
   openManual: (locale: string) => invoke<string>("open_manual", { locale }),
+  appVersion: () => invoke<string>("app_version"),
+  checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
+  openReleaseUrl: (url: string) => invoke<void>("open_release_url", { url }),
 
   pickJpegFile: async (title: string): Promise<string | null> => {
     const res = await open({

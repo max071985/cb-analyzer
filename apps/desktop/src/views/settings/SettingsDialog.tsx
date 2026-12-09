@@ -1,12 +1,13 @@
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "../../api";
 import { useI18n, type Locale } from "../../i18n";
 import { contrastHex } from "../../theme/color";
 import { builtinById } from "../../theme/builtin";
 import type { ThemeDef } from "../../theme/types";
+import type { UpdateCheckResult } from "../../types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { useStrings } from "../../useStrings";
-import { Button, ConfirmDialog, Dialog, Icon, IconButton, Segmented, useToast } from "../../ui";
+import { Button, ConfirmDialog, Dialog, Icon, IconButton, Segmented, Spinner, useToast } from "../../ui";
 import { cx } from "../../ui/cx";
 import { resolveColors } from "./resolve";
 import styles from "./SettingsDialog.module.css";
@@ -34,6 +35,13 @@ function baseName(path: string): string {
   return path.split(/[\\/]/).pop() || path;
 }
 
+function formatDate(iso: string | null | undefined, locale: Locale): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" });
+}
+
 /** The active theme as a new file of the user's own: reserved ids would be refused on install. */
 function copyOf(active: ThemeDef, suffix: string): ThemeDef {
   const id = (active.id.startsWith("my-") ? active.id : `my-${active.id}`).slice(0, 40).replace(/-+$/, "");
@@ -56,8 +64,25 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<ThemeDef | null>(null);
+  const [appVer, setAppVer] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const group = useRef<HTMLDivElement>(null);
   const headingId = useId();
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .appVersion()
+      .then((v) => {
+        if (alive) setAppVer(v);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const items: { id: string }[] = [
     { id: "system" },
@@ -129,6 +154,32 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
       toast.show({ tone: "error", message: `${s.manualFailed} ${messageOf(e)}` });
     }
   };
+
+  const checkForUpdates = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const res = await api.checkForUpdates();
+      setUpdateResult(res);
+      setAppVer(res.current_version);
+    } catch (e) {
+      setUpdateResult(null);
+      setUpdateError(messageOf(e));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const openRelease = async (url: string) => {
+    try {
+      await api.openReleaseUrl(url);
+    } catch (e) {
+      toast.show({ tone: "error", message: `${s.openReleaseFailed} ${messageOf(e)}` });
+    }
+  };
+
+  const updateDate = formatDate(updateResult?.published_at, locale);
 
   const bench = builtinById("bench")!;
   const graphite = builtinById("graphite")!;
@@ -203,6 +254,80 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
               value={locale}
               onChange={setLocale}
             />
+          </section>
+
+          <section className={styles.section}>
+            <div className={styles.updateHead}>
+              <div className={styles.updateTitleWrap}>
+                <h3 className={styles.heading}>{s.updates}</h3>
+                {appVer && <span className={styles.ver}>{s.version(appVer)}</span>}
+              </div>
+              <Button onClick={checkForUpdates} disabled={checkingUpdate}>
+                {checkingUpdate && <Spinner size={14} />}
+                {checkingUpdate ? s.checkingUpdates : s.checkUpdates}
+              </Button>
+            </div>
+
+            {updateError && (
+              <p className={cx(styles.updateStatus, styles.updateErr)} role="status">
+                {s.checkFailed} {updateError}
+              </p>
+            )}
+
+            {updateResult && updateResult.status === "up_to_date" && (
+              <p className={styles.updateStatus} role="status">
+                {s.upToDate(updateResult.latest_version ?? updateResult.current_version)}
+              </p>
+            )}
+
+            {updateResult && updateResult.status === "no_releases" && (
+              <p className={styles.updateStatus} role="status">
+                {s.noReleases}
+              </p>
+            )}
+
+            {updateResult && updateResult.status === "update_available" && (
+              <div className={styles.updateBox} role="status">
+                <div className={styles.updateTitle}>
+                  {s.updateAvailable(updateResult.latest_version ?? "")}
+                </div>
+                {(updateResult.release_name || updateDate) && (
+                  <div className={styles.updateMeta}>
+                    {[updateResult.release_name, updateDate].filter(Boolean).join(" · ")}
+                  </div>
+                )}
+                {updateResult.notes && (
+                  <details className={styles.skipped}>
+                    <summary>
+                      <Icon name="chevron-down" size={14} className={styles.caret} />
+                      {s.releaseNotes}
+                    </summary>
+                    <pre className={styles.updateNotes}>{updateResult.notes}</pre>
+                  </details>
+                )}
+                <div className={styles.updateActions}>
+                  {updateResult.download_url && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      title={updateResult.asset_name ?? undefined}
+                      onClick={() => void openRelease(updateResult.download_url!)}
+                    >
+                      {s.downloadUpdate}
+                    </Button>
+                  )}
+                  {updateResult.release_url && (
+                    <Button
+                      variant={updateResult.download_url ? "ghost" : "primary"}
+                      size="sm"
+                      onClick={() => void openRelease(updateResult.release_url!)}
+                    >
+                      {s.viewRelease}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
           </section>
 
           <section className={cx(styles.section, styles.language)}>

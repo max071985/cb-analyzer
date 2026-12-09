@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod themes;
+pub mod updater;
 pub mod watch;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
@@ -716,6 +717,22 @@ fn open_manual(locale: String, app: AppHandle) -> Result<String, String> {
     Ok(clean)
 }
 
+#[tauri::command]
+fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn check_for_updates(app: AppHandle) -> Result<updater::UpdateCheckResult, String> {
+    let ver = app.package_info().version.to_string();
+    updater::check_latest_release(&ver).await
+}
+
+#[tauri::command]
+fn open_release_url(url: String) -> Result<(), String> {
+    updater::open_release_url(&url)
+}
+
 fn resolve_data_dir_from(
     env_override: Option<PathBuf>,
     exe_dir: Option<&Path>,
@@ -873,6 +890,9 @@ pub fn run() {
             remove_theme,
             export_theme,
             open_manual,
+            app_version,
+            check_for_updates,
+            open_release_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
