@@ -15,6 +15,7 @@ import type {
   ProfileRecord,
   ThroughBoardMatch,
   UpdateCheckResult,
+  WatchFolderSummary,
 } from "./types";
 import type { ThemeDef, ThemeList } from "./theme/types";
 
@@ -79,7 +80,7 @@ export const api = {
       jpegB64,
     }),
   startWatchFolder: (folderPath: string) =>
-    invoke<void>("start_watch_folder", { folderPath }),
+    invoke<WatchFolderSummary>("start_watch_folder", { folderPath }),
   stopWatchFolder: () => invoke<void>("stop_watch_folder"),
   listInspections: (profileId: string) =>
     invoke<InspectionRecord[]>("list_inspections", { profileId }),

@@ -28,5 +28,6 @@ pub use render::{
     render_thermal_image, render_thermal_png, write_comparison_report_html,
 };
 pub use uvc::{
-    UvcCalibrationConfig, UvcCaptureOutput, build_calibrated_uvc_fff, encode_calibrated_fff_bytes,
+    UVC_CALIBRATED_CAMERA_MODEL, UvcCalibrationConfig, UvcCaptureOutput, build_calibrated_uvc_fff,
+    encode_calibrated_fff_bytes,
 };

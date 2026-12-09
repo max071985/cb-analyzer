@@ -17,7 +17,7 @@ export interface DialogProps {
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
-  size?: "sm" | "md" | "full";
+  size?: "sm" | "md" | "lg" | "full";
   /** false: Escape, backdrop and the close button do nothing (the caller decides). */
   dismissable?: boolean;
 }

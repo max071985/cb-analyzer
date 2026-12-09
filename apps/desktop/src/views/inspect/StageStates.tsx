@@ -3,6 +3,7 @@ import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
 import type { AlignmentMode, BoardSide } from "../../types";
 import type { BusyKind } from "../../state/session";
+import type { CaptureGuide } from "./guide";
 import { strings } from "./strings";
 import styles from "./StageStates.module.css";
 
@@ -26,10 +27,13 @@ export function NeedReference({
   side,
   onChoose,
   onOpenCamera,
+  onCalibrated,
 }: {
   side: BoardSide;
   onChoose: () => void;
   onOpenCamera?: () => void;
+  /** Opens the calibrated video capture method. */
+  onCalibrated?: () => void;
 }) {
   const s = useStrings(strings);
   return (
@@ -43,6 +47,11 @@ export function NeedReference({
         {onOpenCamera && (
           <Button variant="ghost" icon="camera" onClick={onOpenCamera}>
             {s.cameraSnapshot}
+          </Button>
+        )}
+        {onCalibrated && (
+          <Button variant="ghost" icon="camera" onClick={onCalibrated}>
+            {s.calibratedVideo}
           </Button>
         )}
       </div>
@@ -61,6 +70,8 @@ export interface ReadyProps {
   onWarm: () => void;
   onMode: (m: AlignmentMode) => void;
   onOpenCamera?: () => void;
+  /** Opens the calibrated video capture method. */
+  onCalibrated?: () => void;
 }
 
 export function Ready(p: ReadyProps) {
@@ -89,6 +100,11 @@ export function Ready(p: ReadyProps) {
         {p.onOpenCamera && (
           <Button variant="ghost" size="sm" icon="camera" onClick={p.onOpenCamera}>
             {s.cameraSnapshot}
+          </Button>
+        )}
+        {p.onCalibrated && (
+          <Button variant="ghost" size="sm" icon="camera" onClick={p.onCalibrated}>
+            {s.calibratedVideo}
           </Button>
         )}
         <Segmented
@@ -132,20 +148,43 @@ export function BusyChip({ kind }: { kind: BusyKind }) {
 export interface ErrorStateProps {
   kind: BusyKind | null;
   message: string;
+  /** Specific steps for this failure; `id: "other"` falls back to the general hint. */
+  guide: CaptureGuide;
   onChoose: () => void;
   /** Present when an earlier result can be shown again. */
   onBack?: () => void;
+  /** Present when the same file can be run again in Stand mode. */
+  onRetryStand?: () => void;
 }
 
-export function ErrorState({ kind, message, onChoose, onBack }: ErrorStateProps) {
+export function ErrorState({ kind, message, guide, onChoose, onBack, onRetryStand }: ErrorStateProps) {
   const s = useStrings(strings);
+  const specific = guide.id !== "other";
   return (
-    <div className={styles.state} role="alert" data-testid="state-error">
-      <h2 className={styles.title}>{kind === "reference" ? s.errReference : s.errInspect}</h2>
-      <p className={styles.detail}>{message}</p>
-      <p className={styles.body}>{s.errHint}</p>
+    <div className={styles.state} role="alert" data-testid="state-error" data-guide={guide.id}>
+      <h2 className={styles.title}>{specific ? guide.title : kind === "reference" ? s.errReference : s.errInspect}</h2>
+      {specific ? (
+        <>
+          <ol className={styles.steps} aria-label={s.whatToCheck}>
+            {guide.steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
+          <p className={styles.raw}>{message}</p>
+        </>
+      ) : (
+        <>
+          <p className={styles.detail}>{message}</p>
+          <p className={styles.body}>{s.errHint}</p>
+        </>
+      )}
       <div className={styles.actions}>
-        <Button variant="primary" onClick={onChoose}>
+        {guide.retryStand && onRetryStand && (
+          <Button variant="primary" onClick={onRetryStand}>
+            {s.retryStand}
+          </Button>
+        )}
+        <Button variant={guide.retryStand && onRetryStand ? "secondary" : "primary"} onClick={onChoose}>
           {s.chooseAnother}
         </Button>
         {onBack && <Button onClick={onBack}>{s.lastResult}</Button>}

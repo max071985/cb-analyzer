@@ -32,7 +32,16 @@
 }
 @keyframes in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
-.msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* Message and action: the action sits beside a short message and drops below a long one */
+.content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--s2);
+}
+.msg { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; }
 .mark { flex: none; }
 .ok .mark { color: var(--ok); }
 .error .mark { color: var(--hot); }

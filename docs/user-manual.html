@@ -33,9 +33,10 @@
         <li><a href="#tutorial">5. Step-by-Step Inspection</a></li>
         <li><a href="#manual-align">6. Align by Hand</a></li>
         <li><a href="#live-aim">7. Live Camera Aiming</a></li>
-        <li><a href="#settings">8. Settings &amp; Themes</a></li>
-        <li><a href="#shortcuts">9. Keyboard Shortcuts</a></li>
-        <li><a href="#cli">10. CLI &amp; Troubleshooting</a></li>
+        <li><a href="#capture">8. Capture Methods &amp; Setup</a></li>
+        <li><a href="#settings">9. Settings &amp; Themes</a></li>
+        <li><a href="#shortcuts">10. Keyboard Shortcuts</a></li>
+        <li><a href="#cli">11. CLI &amp; Troubleshooting</a></li>
       </ol>
     </aside>
 
@@ -155,7 +156,7 @@
         </figure>
         <ul>
           <li><strong>Top bar (48 px):</strong> Board selector, <strong>Front | Back</strong> toggle, active status chips (<em>Watching &lt;folder&gt;</em>, <em>Warm-up m:ss</em>), <strong>Aim</strong>, and <strong>Settings</strong> (<kbd>Ctrl</kbd>+<kbd>,</kbd>).</li>
-          <li><strong>Drag &amp; drop anywhere:</strong> Drop <code>.jpg</code>/<code>.jpeg</code> to inspect (or set the reference when a side has none), <code>.cbprofile</code> to import a board, or <code>.cbtheme</code> to install and apply a theme.</li>
+          <li><strong>Drag &amp; drop anywhere:</strong> Drop <code>.jpg</code>/<code>.jpeg</code> (or a <code>.fff</code>, including one saved by <strong>Calibrated video</strong>) to inspect (or set the reference when a side has none), <code>.cbprofile</code> to import a board, or <code>.cbtheme</code> to install and apply a theme.</li>
         </ul>
         <div class="callout note">
           <div class="callout-title">First launch demo data</div>
@@ -211,6 +212,7 @@
           <figcaption>Figure 3 — Board Editor: drawing Board area, Component zones (U1 Power IC), Ignore masks (Metal bracket), and Detection thresholds.</figcaption>
         </figure>
         <ul>
+          <li><strong>Reference:</strong> Pick a FLIR R-JPEG with <strong>Choose capture</strong>, import one with <strong>Camera</strong>, or capture it with <strong>Calibrated video</strong> (<a href="#method-video">section 8.6</a>).</li>
           <li><strong>Select:</strong> Click to select; drag to move; drag corners to resize; nudge with arrow keys (<kbd>Shift</kbd>+arrow for larger steps); <kbd>Delete</kbd> removes component/ignore zones.</li>
           <li><strong>Board area (green):</strong> Inspected region on <strong>both sides</strong> (excludes desk, cables, and frame rails).</li>
           <li><strong>Component (amber):</strong> Named functional area; overlapping anomalies report its name.</li>
@@ -226,7 +228,7 @@
             <span class="step-num">1</span>
             <div>
               <h3>Prepare &amp; Capture</h3>
-              <p>Select your board and side. Optionally start the <strong>Warm up</strong> timer, pick <strong>Handheld</strong> or <strong>Stand</strong>, then open (<kbd>O</kbd>), drag-and-drop a FLIR R-JPEG, or enable <strong>Watch a folder</strong> to auto-inspect new shots.</p>
+              <p>Select your board and side. Optionally start the <strong>Warm up</strong> timer, pick <strong>Handheld</strong> or <strong>Stand</strong>, then open (<kbd>O</kbd>), drag-and-drop a FLIR R-JPEG, enable <strong>Watch a folder</strong> to auto-inspect new shots, or import straight from the camera with <strong>Camera snapshot</strong>. Step-by-step guides for every method are in <a href="#capture">section 8</a>. To skip the shutter entirely, click <strong>Calibrated video</strong> and capture straight from the camera's live USB video (<a href="#method-video">section 8.6</a>).</p>
             </div>
           </div>
           <div class="step">
@@ -295,19 +297,250 @@
 
       <section class="sec" id="live-aim">
         <h2>7. Live Camera Aiming Coach (Aim)</h2>
-        <p>With a FLIR C5 connected via USB-C as a UVC camera, click <strong>Aim</strong> in the top bar to line up the live feed with the reference edge wireframe and ROI before pressing the shutter.</p>
+        <p>With a FLIR C5 connected via USB-C as a UVC camera, click <strong>Aim</strong> in the top bar to line up the live feed with the reference edge wireframe and ROI before pressing the shutter. <strong>Capture calibrated (.fff)</strong> in the Aim panel takes a calibrated video capture from the same feed and inspects it in <strong>Stand</strong> mode. It is blocked while the picture is in colour and says under the scale fields when the scale clips (<a href="#method-video">section 8.6</a>).</p>
         <figure class="shot">
           <img src="screenshots/en/10-live-aim.png" alt="Live camera aiming view">
-          <figcaption>Figure 10 — Aim view showing the reference edge wireframe, Board area box, Hold/Stand toggle, outline slider, and sound lock cue toggle.</figcaption>
+          <figcaption>Figure 10 — Aim view: reference edge outline, Board area box, Handheld/Stand toggle, outline slider, sound cue, USB storage status, and the Capture calibrated (.fff) panel toggle.</figcaption>
+        </figure>
+      </section>
+
+      <section class="sec" id="capture">
+        <h2>8. Capture Methods &amp; Setup Guides</h2>
+        <p>CB Analyzer can take a capture in four ways. Each method below has its own guide, in the same layout: what it is for, what to set up before you start, the camera settings to check, the steps, and what the app tells you when something is off.</p>
+        <h3 id="method-pick">8.1 Which Method to Use</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Method</th><th>Best for</th><th>What CB Analyzer receives</th><th>Camera mode</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Choose capture</strong> / drag and drop</td><td>Files you already have on the PC</td><td>The camera's original R-JPEG: 16-bit thermal frame <strong>and</strong> the clean visible photo</td><td>Handheld or Stand</td></tr>
+              <tr><td><strong>Watch a folder</strong></td><td>Files that land in a folder by themselves (FLIR software import folder, network share)</td><td>Same as above, one inspection per new file</td><td>Handheld or Stand</td></tr>
+              <tr><td><strong>Camera snapshot</strong> (USB import)</td><td>Taking the camera's own <code>.jpg</code> straight off the FLIR C5 over USB, optionally on every shutter press</td><td>Same as above</td><td>Handheld or Stand</td></tr>
+              <tr><td><strong>Calibrated video</strong></td><td>Capturing from the PC without touching the camera, with the camera on a stand</td><td>A <code>160×120</code> radiometric <code>.fff</code> made from 10 averaged grayscale video frames, with <strong>no</strong> visible photo</td><td>Always <strong>Stand</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>Aim</strong> (section 7) is not a capture method of its own: it helps you line up a handheld camera before you press the shutter. Its <strong>Capture calibrated (.fff)</strong> button takes a calibrated video capture with the scale fields in the Aim panel. It runs the colour, scale and clipping checks from 8.6 and shows the first problem under the scale fields, but not the camera or reference checks; for those, use the <strong>Calibrated video</strong> dialog.</p>
+        <h3>8.2 Checks for Every Method</h3>
+        <p>Before any capture, check these in CB Analyzer:</p>
+        <ol>
+          <li><strong>Board and side.</strong> The board picker shows the right board, and <strong>Front / Back</strong> matches the side you are shooting.</li>
+          <li><strong>Reference.</strong> The side has a reference. If it has none, the first capture you add <em>becomes</em> the reference, so make it a known-good board.</li>
+          <li><strong>Camera mode.</strong> <strong>Handheld</strong> when you hold the camera, <strong>Stand</strong> when it is fixed above the board. Calibrated video always uses Stand.</li>
+          <li><strong>Warm-up.</strong> Power the board for the same time as the reference (use <strong>Warm up</strong>).</li>
+          <li><strong>Framing.</strong> The whole board in the frame, from about the same distance and angle as the reference.</li>
+          <li><strong>Same method as the reference.</strong> A calibrated video capture and a camera file measure temperature differently. Compare like with like; the result panel warns you if you do not (8.7).</li>
+        </ol>
+        <h3 id="method-file">8.3 Choose a File or Drag and Drop</h3>
+        <p><strong>For:</strong> files you already have: copied from the camera, received from a colleague, or saved by <strong>Camera snapshot</strong> or <strong>Calibrated video</strong>.</p>
+        <p><strong>Before you start:</strong> have the original <code>FLIRxxxx.jpg</code> (or a <code>.fff</code>), copied without changes. Opening and saving it in a photo editor, or sending it through a chat or e-mail app that shrinks pictures, removes the temperatures.</p>
+        <p><strong>Camera settings:</strong> none. Palette, measurement spots and on-screen layout do not matter, because CB Analyzer reads the raw thermal data inside the file, not the picture.</p>
+        <p><strong>Steps:</strong></p>
+        <ol>
+          <li>Do the checks in 8.2.</li>
+          <li>Click <strong>Choose capture</strong> (or press <code>O</code>) and pick the <code>.jpg</code> / <code>.fff</code>, <strong>or</strong> drag one or more files anywhere onto the window. To set a reference, drop a single file.</li>
+          <li>The capture is queued and compared, or saved as the reference.</li>
+        </ol>
+        <p><strong>When something is off:</strong> the stage shows what went wrong, a numbered list of what to check, and the original error in small print underneath.</p>
+        <figure class="shot">
+          <img src="screenshots/en/13-error-guide.png" alt="Error screen for a file without temperature data">
+          <figcaption>Figure 11 — A plain JPEG without temperature data: the stage names the problem, lists what to check, and shows the original error in small print.</figcaption>
+        </figure>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Screen title</th><th>Usual cause</th><th>What the screen tells you to do</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>This FLIR file has lost its temperature data</strong></td><td>A FLIR <code>.jpg</code> that was re-saved, compressed or exported as a picture</td><td>Copy the original from the camera again (Camera snapshot → Import, or File Explorer); do not edit or send it through chat apps; export the radiometric <code>.jpg</code> from FLIR software</td></tr>
+              <tr><td><strong>This picture was not taken by a FLIR thermal camera</strong></td><td>A photo from a phone or another camera</td><td>Use a FLIR <code>.jpg</code> / <code>.fff</code>, or capture with Calibrated video</td></tr>
+              <tr><td><strong>This picture has no temperature data</strong></td><td>A screenshot, a photo of a screen, or a <strong>Save preview PNG</strong> snapshot</td><td>Use the camera's original <code>.jpg</code>, or Calibrated video</td></tr>
+              <tr><td><strong>This is not a thermal capture file</strong></td><td>A different file type, or a file renamed to <code>.jpg</code></td><td>Pick a <code>.jpg</code> / <code>.fff</code> saved by the camera</td></tr>
+              <tr><td><strong>The capture file is incomplete or damaged</strong></td><td>The file was still being copied, or the copy broke</td><td>Wait and retry, copy it again, check the cable, card or disk</td></tr>
+              <tr><td><strong>This file is too large to be one capture</strong></td><td>A video, sequence or archive</td><td>Pick one <code>FLIRxxxx.jpg</code></td></tr>
+              <tr><td><strong>The file could not be read</strong></td><td>Moved, renamed, deleted, or held open by another program</td><td>Close the other program and choose the file again</td></tr>
+              <tr><td><strong>The capture could not be lined up with the reference</strong></td><td>Board not fully in frame, different board or side, blurry shot</td><td>Reframe and retake, use <strong>Aim</strong>; on a stand, click <strong>Retry in Stand mode</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The same title and steps appear in the board editor's <strong>Reference</strong> section when a reference cannot be added.</p>
+        <p><strong>Retry in Stand mode</strong> appears only when the failed attempt used Handheld mode. It runs the same file again with the stand alignment, which also accepts a capture that is merely shifted a little. Use it only when the camera really was fixed above the board.</p>
+        <h3 id="method-watch">8.4 Watch a Folder</h3>
+        <p><strong>For:</strong> files that arrive in a folder without you: an import folder your FLIR software copies into, a synced or network folder, or a folder you copy SD-card files into. Every new finished <code>.jpg</code> / <code>.jpeg</code> / <code>.fff</code> saved there is inspected automatically.</p>
+        <div class="callout note">
+          <div class="callout-title">Note</div>
+          <p>Connected over USB, the FLIR C5 normally appears in File Explorer as a <strong>device</strong> rather than a drive letter, and a device cannot be watched. For a direct USB connection use <strong>Camera snapshot</strong> (8.5) instead.</p>
+        </div>
+        <p><strong>Before you start:</strong></p>
+        <ul>
+          <li>Know the exact folder the files are written to. Only that folder is watched, <strong>not its subfolders</strong>.</li>
+          <li>The side you will inspect has a reference. Without one, new files are skipped.</li>
+        </ul>
+        <p><strong>Steps:</strong></p>
+        <ol>
+          <li>Do the checks in 8.2.</li>
+          <li>Click <strong>Watch a folder</strong> (Ready screen or <strong>More</strong> menu) and pick the folder.</li>
+          <li>Read the message that appears (table below). A <strong>Watching ‹folder›</strong> chip appears in the top bar.</li>
+          <li>Save or copy new captures into the folder. Each one is inspected when the file has finished writing.</li>
+          <li>Click the <strong>Watching</strong> chip to stop.</li>
+        </ol>
+        <p>Files that were already in the folder are left alone; only files saved after you start watching are inspected. To inspect older files, drop them on the window.</p>
+        <p><strong>When something is off:</strong></p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Message</th><th>Meaning</th><th>What to do</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><em>This folder has no captures of its own, but its subfolder ‹name› has N.</em></td><td>You picked the parent folder; the camera software writes into a subfolder. The app looks up to two levels down, so picking a card's root finds <code>DCIM\100_FLIR</code></td><td>Click <strong>Watch ‹name›</strong> on the message, or pick the subfolder</td></tr>
+              <tr><td><em>This folder has N images (PNG, BMP…) but no .jpg or .fff captures.</em></td><td>The folder receives screenshots or exported pictures</td><td>Make the software save or copy the original radiometric files here</td></tr>
+              <tr><td><em>Watching, but the ‹side› has no reference yet…</em></td><td>New files would be skipped</td><td>Add a reference for this side first</td></tr>
+              <tr><td><em>New capture ignored: this board has no ‹side› reference yet.</em></td><td>A file arrived while the side had no reference</td><td>Add the reference, then drop that file on the window</td></tr>
+              <tr><td>An error screen after a file arrives</td><td>The file itself is not usable</td><td>Follow the steps on the screen (see 8.3)</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <figure class="shot">
+          <img src="screenshots/en/14-watch-wrong-level.png" alt="Watch-folder message for captures in a subfolder">
+          <figcaption>Figure 12 — Watching a memory card's root folder: the captures are in <code>DCIM\100_FLIR</code>, so the message offers to watch that folder instead.</figcaption>
+        </figure>
+        <h3 id="method-usb">8.5 Camera Snapshot (USB Import)</h3>
+        <p><strong>For:</strong> bringing the camera's own radiometric <code>.jpg</code> straight into CB Analyzer over USB, without copying files by hand. With <strong>Auto-import on shutter</strong>, every press of the camera's shutter is imported and inspected.</p>
+        <p><strong>Before you start:</strong></p>
+        <ul>
+          <li>A USB-C <strong>data</strong> cable (some cables only charge), plugged straight into the PC rather than an unpowered hub.</li>
+          <li>The camera switched on and awake.</li>
+          <li>FLIR software, the Windows Photos importer and other programs that might grab the camera closed.</li>
+        </ul>
+        <p><strong>Camera settings:</strong> none for the measurement. Palette and measurement spots do not change the radiometric data in the saved <code>.jpg</code>.</p>
+        <p><strong>Steps:</strong></p>
+        <ol>
+          <li>Do the checks in 8.2.</li>
+          <li>Connect the camera and click <strong>Camera snapshot</strong> (Ready screen, <em>Add a reference</em> screen, <strong>More</strong> menu, or <strong>Camera</strong> in the board editor).</li>
+          <li>Wait for the <strong>Radiometric FLIR storage (USB)</strong> box to say <em>‹camera› connected</em>.</li>
+          <li>Either:
+            <ul>
+              <li>leave <strong>Auto-import on shutter</strong> on and press the shutter on the camera: the new <code>.jpg</code> is imported and inspected (or saved as the reference), <strong>or</strong></li>
+              <li>pick a file in <strong>Captures on camera</strong> and click <strong>Import latest (.jpg)</strong> / <strong>Import selected (.jpg)</strong>.</li>
+            </ul>
+          </li>
+          <li>Optional: <strong>Take snapshot</strong> fires the shutter from the PC (shown only when the camera supports it); <strong>Save raw .jpg…</strong> keeps a copy of the selected file.</li>
+        </ol>
+        <p><strong>Save preview PNG</strong> saves only a picture of the live video. It has no temperatures and cannot be inspected.</p>
+        <p><strong>When something is off:</strong> the USB box explains it:</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Message in the USB box</th><th>What to do</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><em>Camera storage not found over USB.</em> with a numbered list</td><td>Check the data cable and direct connection, wake the camera, close other programs, and check that the camera appears in File Explorer under This PC. The box checks again every 3 seconds</td></tr>
+              <tr><td><em>‹name› is connected over USB, but it is not a FLIR camera.</em></td><td>Another device (a phone, for example) was found. Connect the FLIR C5 or unplug the other device</td></tr>
+              <tr><td><em>The camera is connected but has no .jpg captures yet.</em></td><td>Press the shutter on the camera</td></tr>
+              <tr><td><em>Auto-import is off: after pressing the shutter, click Import latest.</em></td><td>Switch <strong>Auto-import on shutter</strong> on, or import by hand</td></tr>
+              <tr><td><em>The live video and the camera's storage are separate USB connections…</em></td><td>The video works but storage does not (or the other way round): follow the list above for the part that is missing</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Imported files then go through the same checks as in 8.3.</p>
+        <figure class="shot">
+          <img src="screenshots/en/15-camera-snapshot-usb.png" alt="Camera snapshot dialog with USB storage not found">
+          <figcaption>Figure 13 — Camera snapshot with the camera's storage not found over USB: the USB box lists what to check while the live video keeps running.</figcaption>
+        </figure>
+        <h3 id="method-video">8.6 Calibrated Video</h3>
+        <p><strong>For:</strong> capturing from the PC without pressing the camera's shutter or copying files, with the camera fixed on a stand. CB Analyzer turns the FLIR C5's live USB-C video into a radiometric <strong><code>.fff</code></strong>.</p>
+        <p><strong>How it works:</strong></p>
+        <ol>
+          <li><strong>Burst &amp; average:</strong> 10 video frames, about 115 ms apart, averaged to cancel video noise.</li>
+          <li><strong>Palette check:</strong> if more than 12 % of the centre of the picture is coloured (Iron/Rainbow palette, MSX, measurement spots), the capture is refused.</li>
+          <li><strong>HUD mask:</strong> with <strong>Mask FLIR C5 HUD</strong> on, the left strip (colour bar and readouts, about 15 % of the width), the top-right FLIR logo and the bottom-right menu button are stored as <em>no data</em>.</li>
+          <li><strong>Temperature mapping:</strong> the picture is binned to the C5's <code>160×120</code> thermal grid and brightness is mapped linearly onto your locked scale: black = <strong>Scale min</strong>, white = <strong>Scale max</strong>.</li>
+          <li><strong>Standard file:</strong> the result is a standard FLIR <code>.fff</code> (C5 Planck constants, emissivity 1.0) that goes through the same alignment and analysis as any other capture.</li>
+        </ol>
+        <p><strong>Before you start:</strong></p>
+        <ul>
+          <li>The camera on a stand above the board. It must not move between the reference and later captures.</li>
+          <li>A USB-C data cable to the PC.</li>
+          <li>With the HUD mask on, keep the board out of the left ~15 % of the picture.</li>
+        </ul>
+        <p><strong>Camera settings to check on the FLIR C5:</strong></p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Setting</th><th>Set to</th><th>Why</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Image mode</td><td><strong>Thermal only</strong> (no MSX, no visual blend)</td><td>Edge overlays change brightness that is read as temperature</td></tr>
+              <tr><td>Palette</td><td><strong>Gray (White Hot)</strong></td><td>Brightness must rise with temperature; colour palettes are refused</td></tr>
+              <tr><td>Measurements</td><td><strong>Off</strong> (no spot meters or boxes)</td><td>Markers and readouts on the picture are read as heat</td></tr>
+              <tr><td>Temperature scale</td><td><strong>Locked</strong> (manual), covering the whole board, for example <code>20–85 °C</code></td><td>An automatic scale changes from frame to frame, so the same brightness would mean different temperatures</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>Steps:</strong></p>
+        <ol>
+          <li>Do the checks in 8.2.</li>
+          <li>Click <strong>Calibrated video</strong> (Ready screen, <em>Add a reference</em> screen, <strong>More</strong> menu, or the board editor's reference section).</li>
+          <li>Choose the FLIR camera in the <strong>Camera</strong> list if it is not already selected.</li>
+          <li>Enter <strong>Scale min</strong> and <strong>Scale max</strong> exactly as the camera shows its locked scale. The values are remembered.</li>
+          <li>Work down the <strong>Checks</strong> list until nothing is red (table below).</li>
+          <li>Click <strong>Capture reference</strong> (when the side has no reference yet) or <strong>Capture and inspect</strong>. To keep the file instead, click <strong>Save .fff…</strong>; you can open or drop it later like any other capture.</li>
+        </ol>
+        <figure class="shot">
+          <img src="screenshots/en/16-calibrated-video.png" alt="Calibrated video dialog with all checks passing">
+          <figcaption>Figure 14 — Calibrated video: camera setup steps and the live Checks list beside the picture. Every check passes; the amber item warns that the reference is a camera file.</figcaption>
+        </figure>
+        <p><strong>When something is off:</strong> the <strong>Checks</strong> box re-checks the live picture about twice a second. Red items block the capture; amber items are warnings.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Check</th><th>Shown when</th><th>What to do</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Video</td><td>No video from the camera (red)</td><td>Press <strong>Start camera</strong>; the picture area explains a missing, blocked or busy camera</td></tr>
+              <tr><td>Camera</td><td>The selected camera's name does not contain "FLIR" (amber)</td><td>Pick the FLIR C5 in the <strong>Camera</strong> list</td></tr>
+              <tr><td>Colour</td><td>More than 12 % of the picture is coloured (red)</td><td>Set Thermal only, Gray (White Hot) and Measurements Off on the camera</td></tr>
+              <tr><td>Uniform picture</td><td>Almost no detail (amber)</td><td>Wake the camera, close its menus, uncover the lens, aim at the board</td></tr>
+              <tr><td>Scale clipping</td><td>More than 3 % of the picture is pure white or pure black (amber)</td><td>Raise the locked maximum (white) or lower the minimum (black) on the camera, and enter the same values here</td></tr>
+              <tr><td>Scale</td><td>Max is not at least <code>0.5 °C</code> above min (red)</td><td>Fix the two values</td></tr>
+              <tr><td>Reference</td><td>The reference is a camera file, not calibrated video (amber)</td><td>For reliable results, retake the reference with Calibrated video</td></tr>
+              <tr><td>Reference scale</td><td>The reference was captured here with a different scale (amber)</td><td>Lock the camera to that scale, or click <strong>Use the reference scale</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <figure class="shot">
+          <img src="screenshots/en/17-calibrated-colour-blocked.png" alt="Calibrated video dialog blocked by a colour palette">
+          <figcaption>Figure 15 — The camera still sends a colour palette (Iron): the colour check is red and both capture buttons stay disabled until the palette is Gray (White Hot).</figcaption>
+        </figure>
+        <p>After the capture, a message also warns if more than 2 % of the capture read at the top or bottom of the scale: hot spots or cold areas were cut off, so widen the scale and capture again.</p>
+        <p>Calibrated video captures are always aligned in <strong>Stand</strong> mode, whether they come from this dialog, from <strong>Aim</strong>, or from a saved <code>.fff</code> you open later. Feature matching is tried first; if it cannot lock, the stand alignment is used (identity plus up to <code>±12 px</code> of thermal shift) and the <strong>Alignment</strong> panel shows <em>Fixed-stand thermal alignment applied</em>.</p>
+        <h3 id="method-warnings">8.7 Warnings on the Result</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Warning in the result panel</th><th>Meaning</th><th>What to do</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Capture and reference were taken differently</strong></td><td>One of them came from calibrated video and the other is a camera file, so temperatures are not measured the same way</td><td>Retake the reference (or the capture) with the same method, and for calibrated video the same locked scale</td></tr>
+              <tr><td><em>Aligned in Stand mode: calibrated video has no visible-light photo…</em></td><td>Handheld was selected, but a calibrated video capture is involved</td><td>Nothing; keep the camera fixed</td></tr>
+              <tr><td><strong>Alignment is weak</strong></td><td>The match with the reference is unreliable</td><td><strong>Align by hand</strong> (section 6) or retake with the whole board in frame</td></tr>
+              <tr><td><em>The whole board is … warmer / cooler than the reference</em></td><td>Room temperature or warm-up differs, or (calibrated video) a different scale</td><td>Match the warm-up and, for calibrated video, the scale</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <figure class="shot">
+          <img src="screenshots/en/18-calibrated-result.png" alt="Result of a calibrated video capture">
+          <figcaption>Figure 16 — A calibrated video capture checked against a camera-file reference: the mixed-methods warning, and the note that Stand mode was used.</figcaption>
         </figure>
       </section>
 
       <section class="sec" id="settings">
-        <h2>8. Settings, Language &amp; Custom Themes</h2>
+        <h2>9. Settings, Language &amp; Custom Themes</h2>
         <p>Press <kbd>Ctrl</kbd>+<kbd>,</kbd> or click the gear icon to switch between <strong>English</strong> and <strong>Русский</strong>, choose a built-in theme (<em>System, Bench, Graphite, Solder mask, Violet, High contrast</em>), install <code>.cbtheme</code> files, or export a copy to customize.</p>
         <figure class="shot">
           <img src="screenshots/en/11-settings-themes.png" alt="Settings and themes dialog">
-          <figcaption>Figure 11 — Settings dialog with built-in themes, installed custom Kapton theme, Save a copy, and EN/RU language switcher.</figcaption>
+          <figcaption>Figure 17 — Settings dialog with built-in themes, installed custom Kapton theme, Save a copy, and EN/RU language switcher.</figcaption>
         </figure>
         <div class="callout tip">
           <div class="callout-title">Measurement palettes stay fixed</div>
@@ -315,12 +548,12 @@
         </div>
         <figure class="shot">
           <img src="screenshots/en/12-theme-soldermask.png" alt="Solder mask dark theme">
-          <figcaption>Figure 12 — Solder mask dark PCB theme with ENIG gold primary action button and vivid heat findings.</figcaption>
+          <figcaption>Figure 18 — Solder mask dark PCB theme with ENIG gold primary action button and vivid heat findings.</figcaption>
         </figure>
       </section>
 
       <section class="sec" id="shortcuts">
-        <h2>9. Keyboard Shortcuts</h2>
+        <h2>10. Keyboard Shortcuts</h2>
         <p>Shortcuts match physical key positions (<code>event.code</code>), so they work identically in English and Russian keyboard layouts.</p>
         <div class="table-wrap">
           <table>
@@ -344,7 +577,7 @@
       </section>
 
       <section class="sec" id="cli">
-        <h2>10. Command-Line Tool (cb-cli) &amp; Troubleshooting</h2>
+        <h2>11. Command-Line Tool (cb-cli) &amp; Troubleshooting</h2>
         <pre><code>cb-cli inspect raw-data\FLIR0028.jpg --extract-dir out\f28
 cb-cli compare --golden raw-data\FLIR0024.jpg --uut raw-data\FLIR0028.jpg --side front --mode handheld --out reports\check
 cb-cli demo-suite --raw-dir raw-data --out reports\demo</code></pre>
@@ -354,10 +587,12 @@ cb-cli demo-suite --raw-dir raw-data --out reports\demo</code></pre>
               <tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr>
             </thead>
             <tbody>
-              <tr><td><strong>Could not compare this capture</strong></td><td>Plain JPEG without <code>APP1 FLIR\0</code> metadata</td><td>Use original <code>FLIRxxxx.jpg</code> R-JPEG files from the FLIR C5.</td></tr>
+              <tr><td><strong>Error screen instead of a result</strong></td><td>No usable thermal data, damaged file, or no alignment</td><td>Follow the numbered steps on the screen; <a href="#method-file">section 8.3</a> lists every case.</td></tr>
               <tr><td><strong>Alignment is weak</strong></td><td>Extreme angle, blur, damage, or Stand mode on handheld shot</td><td>Use <strong>Align by hand</strong>, switch to <strong>Handheld</strong>, or retake with full board in frame.</td></tr>
               <tr><td><strong>Global shift warning</strong></td><td>Room temperature changed or soak time differed</td><td>Use the <strong>Warm up</strong> timer to match the reference soak duration.</td></tr>
               <tr><td><strong>False hotspots on metal</strong></td><td>Specular reflections on shields or connectors</td><td>Cover shiny metal with an <strong>Ignore</strong> mask in <strong>Edit board</strong>.</td></tr>
+              <tr><td><strong>Camera video is colorized…</strong> (Calibrated video)</td><td>Colour palette, MSX, or measurement spots on the C5</td><td>Set <strong>Thermal only</strong>, palette <strong>Gray (White Hot)</strong>, <strong>Measurements Off</strong>, then capture again.</td></tr>
+              <tr><td><strong>Calibrated capture uniformly too warm/cold</strong></td><td>Scale min/max do not match the camera's locked scale, or the scale is on auto</td><td>Lock the scale on the C5, enter the same min and max, and retake the reference with that scale.</td></tr>
               <tr><td><strong>Camera not found in Aim</strong></td><td>Unplugged, asleep, or locked by another app</td><td>Connect via USB-C, wake camera, close other video apps, click <strong>Start camera</strong>.</td></tr>
             </tbody>
           </table>

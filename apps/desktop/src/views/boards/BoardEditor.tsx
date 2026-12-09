@@ -7,6 +7,9 @@ import { cx } from "../../ui/cx";
 import { useI18n } from "../../i18n";
 import { useStrings } from "../../useStrings";
 import type { AlignmentMode, BoardProfile, BoardSide, BoardZone, GoldenPreviewPayload, ProfileRecord, RectNorm } from "../../types";
+import { rememberReferenceScale, type UvcScale } from "../../captureMethods";
+import { captureGuide } from "../inspect/guide";
+import { CalibratedCaptureDialog } from "../live/CalibratedCaptureDialog";
 import { CameraSnapshotDialog } from "../live/CameraSnapshotDialog";
 import styles from "./BoardEditor.module.css";
 import { blankProfile, keyOf, newZoneId, refFilesOf, setRect, snapshot, toSave, type RefFiles, type Tool, type ZoneKey } from "./draft";
@@ -67,6 +70,9 @@ export function BoardEditor({
   const [askDiscard, setAskDiscard] = useState(false);
   const [askDelete, setAskDelete] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [calibratedOpen, setCalibratedOpen] = useState(false);
+  /** The last reference that could not be added, shown with steps to fix it. */
+  const [refError, setRefError] = useState<{ side: BoardSide; message: string } | null>(null);
   const [savingSnap, setSavingSnap] = useState(false);
 
   const busyRef = useRef<Busy>(null);
@@ -208,7 +214,7 @@ export function BoardEditor({
   };
 
   const uploadReferenceFromPath = useCallback(
-    async (picked: string, target: BoardSide) => {
+    async (picked: string, target: BoardSide, scale?: UvcScale) => {
       if (busyRef.current) return;
       setBusy("reference");
       try {
@@ -227,13 +233,17 @@ export function BoardEditor({
         const payload = await api.uploadGoldenFromPath(id, target, picked);
         // Only the reference changed in the database: keep the draft the user is editing.
         const fileName = (target === "front" ? payload.record.golden_front_file : payload.record.golden_back_file) ?? picked;
+        if (scale) rememberReferenceScale(id, target, fileName, scale);
         setRefFiles((r) => ({ ...r, [target]: fileName }));
         setPreviews((m) => ({ ...m, [target]: { file: fileName, payload } }));
         setLoadError(null);
+        setRefError(null);
         onReferenceChanged(id, target);
         toast.show({ message: s.refAdded(sideWord(target)), tone: "ok" });
       } catch (e) {
-        toast.show({ message: s.refFailed(errText(e)), tone: "error" });
+        const message = errText(e);
+        setRefError({ side: target, message });
+        toast.show({ message: s.refFailedTitle, tone: "error" });
       } finally {
         setBusy(null);
       }
@@ -405,6 +415,9 @@ export function BoardEditor({
                       <Button variant="ghost" icon="camera" onClick={() => setCameraOpen(true)}>
                         {s.openCamera}
                       </Button>
+                      <Button variant="ghost" icon="camera" onClick={() => setCalibratedOpen(true)}>
+                        {s.calibratedVideo}
+                      </Button>
                     </div>
                     {watchDir && <p className={styles.muted}>{s.watchHint}</p>}
                   </>
@@ -447,6 +460,23 @@ export function BoardEditor({
                   ]}
                 />
               </div>
+              {refError?.side === side &&
+                (() => {
+                  const g = captureGuide(refError.message, locale, { hasPath: false });
+                  return (
+                    <div className={styles.refGuide} role="alert" data-guide={g.id}>
+                      <p className={styles.refGuideTitle}>{g.id === "other" ? s.refFailedTitle : g.title}</p>
+                      {g.steps.length > 0 && (
+                        <ol className={styles.refGuideSteps}>
+                          {g.steps.map((step) => (
+                            <li key={step}>{step}</li>
+                          ))}
+                        </ol>
+                      )}
+                      <p className={styles.muted}>{refError.message}</p>
+                    </div>
+                  );
+                })()}
               {file ? (
                 <div className={styles.refRow}>
                   <p className={styles.refInfo}>
@@ -460,6 +490,9 @@ export function BoardEditor({
                       {s.replace}
                     </Button>
                     <IconButton icon="camera" size="sm" label={s.openCamera} onClick={() => setCameraOpen(true)} />
+                    <Button size="sm" disabled={busy !== null} onClick={() => setCalibratedOpen(true)}>
+                      {s.calibratedVideo}
+                    </Button>
                   </div>
                 </div>
               ) : (
@@ -574,6 +607,17 @@ export function BoardEditor({
             void uploadReferenceFromPath(path, side);
           }}
           onClose={() => setCameraOpen(false)}
+        />
+      )}
+      {calibratedOpen && (
+        <CalibratedCaptureDialog
+          defaultStem={`${draft.name || "board"}-${side}-camera`}
+          asReference
+          onImportCapture={(path, scale) => {
+            setCalibratedOpen(false);
+            void uploadReferenceFromPath(path, side, scale);
+          }}
+          onClose={() => setCalibratedOpen(false)}
         />
       )}
     </>

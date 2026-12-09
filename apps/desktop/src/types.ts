@@ -163,6 +163,11 @@ export interface InspectionPayload {
   env_delta_map: number[];
   t_min: number;
   t_max: number;
+  /** `CameraInfo` model of the capture and the reference (see `captureMethods.ts`). */
+  uut_camera_model: string;
+  golden_camera_model: string;
+  /** Handheld was requested but Stand was used, because calibrated video is involved. */
+  forced_stand: boolean;
 }
 
 export interface LiveAlignmentScore {
@@ -208,6 +213,20 @@ export interface ImportedCameraCapture {
   camera_model: string;
   thermal_width: number;
   thermal_height: number;
+  /** Calibrated video capture only. */
+  frames_averaged: number | null;
+  clipped_low_pct: number | null;
+  clipped_high_pct: number | null;
+}
+
+/** What a newly watched folder already holds, so the app can point out a wrong folder. */
+export interface WatchFolderSummary {
+  /** `.jpg` / `.jpeg` / `.fff` files directly in the folder (only these are watched). */
+  captures_here: number;
+  /** Other images directly in the folder (PNG, BMP, TIFF…): screenshots or exports. */
+  other_images_here: number;
+  /** Direct subfolders holding captures, most captures first. */
+  subfolders_with_captures: { path: string; name: string; captures: number }[];
 }
 
 export interface CameraCaptureEvent {

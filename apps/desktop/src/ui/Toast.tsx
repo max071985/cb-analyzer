@@ -120,19 +120,21 @@ function ToastView({ item, onDone }: { item: ToastItem; onDone: (id: number) => 
       onBlur={() => setPaused(false)}
     >
       {tone !== "info" && <Icon name={tone === "ok" ? "check" : "warning"} size={16} className={styles.mark} />}
-      <span className={styles.msg}>{item.message}</span>
-      {item.action && (
-        <button
-          type="button"
-          className={styles.action}
-          onClick={() => {
-            item.action!.onClick();
-            onDone(item.id);
-          }}
-        >
-          {item.action.label}
-        </button>
-      )}
+      <div className={styles.content}>
+        <span className={styles.msg}>{item.message}</span>
+        {item.action && (
+          <button
+            type="button"
+            className={styles.action}
+            onClick={() => {
+              item.action!.onClick();
+              onDone(item.id);
+            }}
+          >
+            {item.action.label}
+          </button>
+        )}
+      </div>
       <IconButton icon="close" label={s.dismiss} size="sm" onClick={() => onDone(item.id)} />
     </div>
   );

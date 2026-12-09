@@ -123,6 +123,95 @@ pub fn fs_stat(path: &Path) -> Option<Stat> {
     Some((m.len(), m.modified().ok()))
 }
 
+/// Images that are not captures: screenshots, exports or snapshots without temperatures.
+fn is_other_image(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["png", "bmp", "tif", "tiff", "gif", "webp", "heic"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    })
+}
+
+/// A direct subfolder that holds captures.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SubfolderCaptures {
+    pub path: String,
+    pub name: String,
+    pub captures: usize,
+}
+
+/// What a folder already holds when watching starts. The watch is not recursive, so captures
+/// that only live in subfolders mean the user picked the wrong level.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct FolderSummary {
+    pub captures_here: usize,
+    pub other_images_here: usize,
+    pub subfolders_with_captures: Vec<SubfolderCaptures>,
+}
+
+const SCAN_MAX_ENTRIES: usize = 4096;
+const SCAN_MAX_SUBDIRS: usize = 64;
+
+/// Counts captures in `dir` and in its direct subfolders (bounded, best effort).
+pub fn scan_folder(dir: &Path) -> FolderSummary {
+    let mut out = FolderSummary::default();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    let mut subdirs = Vec::new();
+    for entry in rd.flatten().take(SCAN_MAX_ENTRIES) {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            if subdirs.len() < SCAN_MAX_SUBDIRS {
+                subdirs.push(path);
+            }
+        } else if ft.is_file() {
+            if is_jpeg(&path) {
+                out.captures_here += 1;
+            } else if is_other_image(&path) {
+                out.other_images_here += 1;
+            }
+        }
+    }
+    // Look two levels down: a camera or card root keeps captures in DCIM\100_FLIR.
+    let mut queue: std::collections::VecDeque<(PathBuf, usize)> =
+        subdirs.into_iter().map(|p| (p, 1)).collect();
+    let mut visited = 0;
+    while let Some((sub, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > SCAN_MAX_SUBDIRS {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&sub) else {
+            continue;
+        };
+        let mut captures = 0;
+        for entry in rd.flatten().take(SCAN_MAX_ENTRIES) {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_file() && is_jpeg(&entry.path()) {
+                captures += 1;
+            } else if ft.is_dir() && depth < 2 && queue.len() < SCAN_MAX_SUBDIRS {
+                queue.push_back((entry.path(), depth + 1));
+            }
+        }
+        if captures > 0 {
+            let rel = sub.strip_prefix(dir).unwrap_or(&sub);
+            out.subfolders_with_captures.push(SubfolderCaptures {
+                name: rel.display().to_string(),
+                path: sub.display().to_string(),
+                captures,
+            });
+        }
+    }
+    out.subfolders_with_captures.sort_by(|a, b| {
+        b.captures
+            .cmp(&a.captures)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
 /// Worker loop: runs until `stop` is set or the sender side of `rx` is dropped (which is what
 /// happens when the notify watcher is dropped). Returns promptly in both cases.
 pub fn run_loop(
@@ -155,6 +244,49 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn scan_folder_counts_captures_here_and_in_subfolders() {
+        let root = std::env::temp_dir().join(format!(
+            "cb-watch-scan-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("100_FLIR")).unwrap();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        for f in ["shot.png", "notes.txt"] {
+            std::fs::write(root.join(f), b"x").unwrap();
+        }
+        for f in ["FLIR0001.jpg", "FLIR0002.JPG", "a.fff"] {
+            std::fs::write(root.join("100_FLIR").join(f), b"x").unwrap();
+        }
+        let s = scan_folder(&root);
+        assert_eq!(s.captures_here, 0);
+        assert_eq!(s.other_images_here, 1);
+        assert_eq!(s.subfolders_with_captures.len(), 1);
+        assert_eq!(s.subfolders_with_captures[0].name, "100_FLIR");
+        assert_eq!(s.subfolders_with_captures[0].captures, 3);
+
+        let inner = scan_folder(&root.join("100_FLIR"));
+        assert_eq!(inner.captures_here, 3);
+        assert!(inner.subfolders_with_captures.is_empty());
+
+        // A card or camera root: captures two levels down, in DCIM/101_FLIR.
+        let card = root.join("card");
+        std::fs::create_dir_all(card.join("DCIM").join("101_FLIR")).unwrap();
+        let shot = card.join("DCIM").join("101_FLIR").join("FLIR0003.jpg");
+        std::fs::write(shot, b"x").unwrap();
+        let s = scan_folder(&card);
+        assert_eq!(s.subfolders_with_captures.len(), 1);
+        assert_eq!(
+            s.subfolders_with_captures[0].name,
+            Path::new("DCIM").join("101_FLIR").display().to_string()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
