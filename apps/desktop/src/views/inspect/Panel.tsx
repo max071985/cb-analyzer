@@ -28,6 +28,8 @@ export interface PanelProps {
   onNext: () => void;
   onAlign: () => void;
   onExport: () => void;
+  onSaveSnapshot: () => void;
+  onOpenCamera: () => void;
   onWatch: () => void;
   onWarm: () => void;
   onMode: (m: AlignmentMode) => void;
@@ -207,6 +209,12 @@ export function Panel(p: PanelProps) {
             <Menu label={s.more}>
               <MenuItem icon="download" shortcut="Ctrl+E" onSelect={p.onExport}>
                 {s.exportReport}
+              </MenuItem>
+              <MenuItem icon="camera" shortcut="Ctrl+S" onSelect={p.onSaveSnapshot}>
+                {s.saveSnapshot}
+              </MenuItem>
+              <MenuItem icon="image" onSelect={p.onOpenCamera}>
+                {s.cameraSnapshot}
               </MenuItem>
               <MenuItem icon="target" onSelect={p.onAlign}>
                 {s.alignByHand}

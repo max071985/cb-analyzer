@@ -17,6 +17,7 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
 base64.workspace = true
+cb-camera = { path = "../../../crates/cb-camera" }
 cb-core = { path = "../../../crates/cb-core" }
 cb-store = { path = "../../../crates/cb-store" }
 image.workspace = true

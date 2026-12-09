@@ -88,7 +88,14 @@ function Shell() {
 
       <main className={styles.main}>
         {live && rec ? (
-          <LiveView record={rec} side={st.side} mode={st.mode} onModeChange={store.setMode} onExit={() => store.setLive(false)} />
+          <LiveView
+            record={rec}
+            side={st.side}
+            mode={st.mode}
+            onModeChange={store.setMode}
+            onImportCapture={(path) => store.inspectPath(path)}
+            onExit={() => store.setLive(false)}
+          />
         ) : (
           <InspectScreen onNewBoard={() => setEditor({ id: null })} />
         )}
@@ -98,6 +105,9 @@ function Shell() {
         <BoardEditor
           record={editor.id ? (st.boards.find((b) => b.profile.id === editor.id) ?? null) : null}
           initialSide={st.side}
+          watchDir={st.watchDir}
+          onChooseWatch={() => void store.chooseWatch()}
+          onStopWatch={() => void store.stopWatch()}
           onClose={() => setEditor(null)}
           onSaved={(r) => {
             store.boardSaved(r);

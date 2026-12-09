@@ -9,6 +9,7 @@ pub mod error;
 pub mod flir;
 pub mod profile;
 pub mod render;
+pub mod uvc;
 
 pub use align::{
     AlignmentQuality, AlignmentResult, LiveAlignmentScore, align_to_golden,
@@ -25,4 +26,7 @@ pub use render::{
     encode_rgb_png_bytes, encode_rgba_png_bytes, escape_html, recommended_render_scale,
     render_delta_image, render_edge_wireframe_rgba, render_heat_blend_rgb, render_overlay_rgb,
     render_thermal_image, render_thermal_png, write_comparison_report_html,
+};
+pub use uvc::{
+    UvcCalibrationConfig, UvcCaptureOutput, build_calibrated_uvc_fff, encode_calibrated_fff_bytes,
 };

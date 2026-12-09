@@ -114,6 +114,26 @@
 
 .actions { display: flex; flex-direction: column; gap: var(--s2); margin-top: auto; }
 .actions > button { width: 100%; }
+.uvcNote { margin-top: var(--s1); font-size: var(--fs-xs); color: var(--muted); line-height: 1.4; }
+
+.flirBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+}
+.flirRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.flirStatus { font-size: var(--fs-xs); color: var(--muted); line-height: 1.35; }
+.flirOk { color: var(--ok); font-weight: 500; }
+.uvcTitle { font-size: var(--fs-xs); font-weight: 600; color: var(--text); }
+.uvcGrid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
 
 /* ---- no reference */
 .empty {

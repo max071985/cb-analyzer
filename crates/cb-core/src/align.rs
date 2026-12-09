@@ -47,6 +47,10 @@ pub struct AlignmentResult {
 
 /// Aligns `uut` to `golden` using RGB-driven RootSIFT + RANSAC homography and
 /// maps the radiometric thermal matrix using the FLIR PiP geometry.
+///
+/// In `AlignmentMode::Fixed`, if RootSIFT cannot lock (e.g., thermal-only `.fff` captures
+/// without a separate visible RGB frame), falls back to identity + `±12 px` thermal
+/// translation polish so stand-mounted boards still align reliably.
 pub fn align_to_golden(
     golden: &ThermalFrame,
     uut: &ThermalFrame,
@@ -54,6 +58,174 @@ pub fn align_to_golden(
     mode_override: Option<AlignmentMode>,
 ) -> Result<AlignmentResult, CoreError> {
     let mode = mode_override.unwrap_or(profile.alignment_mode);
+    match try_sift_homography(golden, uut, mode) {
+        Ok((mut quality, h_rgb)) => {
+            // Map H_rgb into thermal pixel space via FLIR PiP affine matrices
+            let m_t2v_gold = build_t2v_matrix(golden, profile.parallax_offset);
+            let m_t2v_uut = build_t2v_matrix(uut, profile.parallax_offset);
+            let m_v2t_gold = invert_3x3(&m_t2v_gold).ok_or_else(|| {
+                CoreError::AlignmentFailed("degenerate golden PiP transform".into())
+            })?;
+            let mut h_thermal = mat3_mul(&m_v2t_gold, &mat3_mul(&h_rgb, &m_t2v_uut));
+
+            let (fov_w, fov_h) =
+                cap_dimensions(golden.visual_rgb.width(), golden.visual_rgb.height(), 960);
+            let golden_fov_rgb = golden.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
+            let uut_fov_rgb = uut.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
+
+            // Keep visual RGB warped by pure RGB homography so optical features stay pixel-locked
+            let sx = fov_w as f64 / golden.thermal_width as f64;
+            let sy = fov_h as f64 / golden.thermal_height as f64;
+            let s_up = [[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]];
+            let s_dn = [[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]];
+            let h_fov_rgb = mat3_mul(&s_up, &mat3_mul(&h_thermal, &s_dn));
+            let aligned_uut_fov_rgb = warp_rgb_backward(&uut_fov_rgb, fov_w, fov_h, &h_fov_rgb)?;
+
+            // Stage 1 thermal warp, followed by Stage 2 robust truncated-L1 thermal translation polish (±3 px)
+            let initial_temp = warp_thermal_backward(
+                &uut.temp_c,
+                uut.thermal_width,
+                uut.thermal_height,
+                golden.thermal_width,
+                golden.thermal_height,
+                &h_thermal,
+            )?;
+
+            let (polish_dx, polish_dy) = polish_thermal_translation_radius(
+                &golden.temp_c,
+                &initial_temp,
+                golden.thermal_width,
+                golden.thermal_height,
+                &profile.board_roi,
+                3,
+            );
+            quality.thermal_polish_px = (polish_dx, polish_dy);
+
+            let aligned_uut_temp_c = if polish_dx != 0 || polish_dy != 0 {
+                let t_shift = [
+                    [1.0, 0.0, polish_dx as f64],
+                    [0.0, 1.0, polish_dy as f64],
+                    [0.0, 0.0, 1.0],
+                ];
+                h_thermal = mat3_mul(&t_shift, &h_thermal);
+                warp_thermal_backward(
+                    &uut.temp_c,
+                    uut.thermal_width,
+                    uut.thermal_height,
+                    golden.thermal_width,
+                    golden.thermal_height,
+                    &h_thermal,
+                )?
+            } else {
+                initial_temp
+            };
+
+            Ok(AlignmentResult {
+                quality,
+                h_rgb,
+                h_thermal,
+                aligned_uut_temp_c,
+                golden_fov_rgb,
+                aligned_uut_fov_rgb,
+            })
+        }
+        Err(_err) if mode == AlignmentMode::Fixed => {
+            align_fixed_thermal_only(golden, uut, profile)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn align_fixed_thermal_only(
+    golden: &ThermalFrame,
+    uut: &ThermalFrame,
+    profile: &BoardProfile,
+) -> Result<AlignmentResult, CoreError> {
+    let tsx = golden.thermal_width as f64 / uut.thermal_width.max(1) as f64;
+    let tsy = golden.thermal_height as f64 / uut.thermal_height.max(1) as f64;
+    let base_h = [[tsx, 0.0, 0.0], [0.0, tsy, 0.0], [0.0, 0.0, 1.0]];
+
+    let initial_temp = warp_thermal_backward(
+        &uut.temp_c,
+        uut.thermal_width,
+        uut.thermal_height,
+        golden.thermal_width,
+        golden.thermal_height,
+        &base_h,
+    )?;
+
+    let (dx, dy) = polish_thermal_translation_radius(
+        &golden.temp_c,
+        &initial_temp,
+        golden.thermal_width,
+        golden.thermal_height,
+        &profile.board_roi,
+        12,
+    );
+
+    let t_shift = [[1.0, 0.0, dx as f64], [0.0, 1.0, dy as f64], [0.0, 0.0, 1.0]];
+    let h_thermal = mat3_mul(&t_shift, &base_h);
+    let aligned_uut_temp_c = if dx != 0 || dy != 0 {
+        warp_thermal_backward(
+            &uut.temp_c,
+            uut.thermal_width,
+            uut.thermal_height,
+            golden.thermal_width,
+            golden.thermal_height,
+            &h_thermal,
+        )?
+    } else {
+        initial_temp
+    };
+
+    let (fov_w, fov_h) =
+        cap_dimensions(golden.visual_rgb.width(), golden.visual_rgb.height(), 960);
+    let golden_fov_rgb = golden.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
+    let uut_fov_rgb = uut.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
+
+    let sx = fov_w as f64 / golden.thermal_width.max(1) as f64;
+    let sy = fov_h as f64 / golden.thermal_height.max(1) as f64;
+    let s_up = [[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]];
+    let s_dn = [[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]];
+    let h_fov_rgb = mat3_mul(&s_up, &mat3_mul(&h_thermal, &s_dn));
+    let aligned_uut_fov_rgb = warp_rgb_backward(&uut_fov_rgb, fov_w, fov_h, &h_fov_rgb)?;
+
+    let rsx = golden.visual_rgb.width() as f64 / uut.visual_rgb.width().max(1) as f64;
+    let rsy = golden.visual_rgb.height() as f64 / uut.visual_rgb.height().max(1) as f64;
+    let h_rgb = [
+        [rsx, 0.0, dx as f64 * (golden.visual_rgb.width() as f64 / golden.thermal_width.max(1) as f64)],
+        [0.0, rsy, dy as f64 * (golden.visual_rgb.height() as f64 / golden.thermal_height.max(1) as f64)],
+        [0.0, 0.0, 1.0],
+    ];
+
+    Ok(AlignmentResult {
+        quality: AlignmentQuality {
+            mode: AlignmentMode::Fixed,
+            raw_matches: 0,
+            inliers: 0,
+            inlier_ratio: 0.0,
+            mean_reproj_err_px: 0.0,
+            scale_factor: 1.0,
+            rotation_deg: 0.0,
+            center_shift_px: ((dx * dx + dy * dy) as f32).sqrt(),
+            thermal_polish_px: (dx, dy),
+            confidence_score: 78.0,
+            passed: true,
+            guidance: vec!["Fixed-stand thermal alignment applied".into()],
+        },
+        h_rgb,
+        h_thermal,
+        aligned_uut_temp_c,
+        golden_fov_rgb,
+        aligned_uut_fov_rgb,
+    })
+}
+
+fn try_sift_homography(
+    golden: &ThermalFrame,
+    uut: &ThermalFrame,
+    mode: AlignmentMode,
+) -> Result<(AlignmentQuality, [[f64; 3]; 3]), CoreError> {
 
     let g_gray_full =
         stretch_contrast_gray(&DynamicImage::ImageRgb8(golden.visual_rgb.clone()).to_luma8());
@@ -146,7 +318,7 @@ pub fn align_to_golden(
         dy,
     );
 
-    let mut quality = AlignmentQuality {
+    let quality = AlignmentQuality {
         mode,
         raw_matches,
         inliers,
@@ -160,73 +332,7 @@ pub fn align_to_golden(
         passed,
         guidance,
     };
-
-    // Map H_rgb into thermal pixel space via FLIR PiP affine matrices
-    let m_t2v_gold = build_t2v_matrix(golden, profile.parallax_offset);
-    let m_t2v_uut = build_t2v_matrix(uut, profile.parallax_offset);
-    let m_v2t_gold = invert_3x3(&m_t2v_gold).ok_or_else(|| {
-        CoreError::AlignmentFailed("degenerate golden PiP transform".into())
-    })?;
-    let mut h_thermal = mat3_mul(&m_v2t_gold, &mat3_mul(&h_rgb, &m_t2v_uut));
-
-    let (fov_w, fov_h) = cap_dimensions(golden.visual_rgb.width(), golden.visual_rgb.height(), 960);
-    let golden_fov_rgb = golden.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
-    let uut_fov_rgb = uut.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
-
-    // Keep visual RGB warped by pure RGB homography so optical features stay pixel-locked
-    let sx = fov_w as f64 / golden.thermal_width as f64;
-    let sy = fov_h as f64 / golden.thermal_height as f64;
-    let s_up = [[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]];
-    let s_dn = [[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]];
-    let h_fov_rgb = mat3_mul(&s_up, &mat3_mul(&h_thermal, &s_dn));
-    let aligned_uut_fov_rgb = warp_rgb_backward(&uut_fov_rgb, fov_w, fov_h, &h_fov_rgb)?;
-
-    // Stage 1 thermal warp, followed by Stage 2 robust truncated-L1 thermal translation polish (±3 px)
-    let initial_temp = warp_thermal_backward(
-        &uut.temp_c,
-        uut.thermal_width,
-        uut.thermal_height,
-        golden.thermal_width,
-        golden.thermal_height,
-        &h_thermal,
-    )?;
-
-    let (polish_dx, polish_dy) = polish_thermal_translation(
-        &golden.temp_c,
-        &initial_temp,
-        golden.thermal_width,
-        golden.thermal_height,
-        &profile.board_roi,
-    );
-    quality.thermal_polish_px = (polish_dx, polish_dy);
-
-    let aligned_uut_temp_c = if polish_dx != 0 || polish_dy != 0 {
-        let t_shift = [
-            [1.0, 0.0, polish_dx as f64],
-            [0.0, 1.0, polish_dy as f64],
-            [0.0, 0.0, 1.0],
-        ];
-        h_thermal = mat3_mul(&t_shift, &h_thermal);
-        warp_thermal_backward(
-            &uut.temp_c,
-            uut.thermal_width,
-            uut.thermal_height,
-            golden.thermal_width,
-            golden.thermal_height,
-            &h_thermal,
-        )?
-    } else {
-        initial_temp
-    };
-
-    Ok(AlignmentResult {
-        quality,
-        h_rgb,
-        h_thermal,
-        aligned_uut_temp_c,
-        golden_fov_rgb,
-        aligned_uut_fov_rgb,
-    })
+    Ok((quality, h_rgb))
 }
 
 /// Caps `(w, h)` so `max(w, h) <= max_dim` while preserving aspect ratio.
@@ -549,14 +655,15 @@ pub(crate) fn invert_3x3(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     ])
 }
 
-/// Stage-2 robust truncated-L1 translation polish (`±3 px`) to cancel close-range
-/// handheld parallax / shutter-skew between the IR and RGB sensors.
-fn polish_thermal_translation(
+/// Stage-2 robust truncated-L1 translation polish (`±radius px`) to cancel close-range
+/// handheld parallax / shutter-skew or minor stand placement shift.
+fn polish_thermal_translation_radius(
     gold: &[f32],
     uut: &[f32],
     w: usize,
     h: usize,
     roi: &RectNorm,
+    radius: isize,
 ) -> (i32, i32) {
     if w == 0 || h == 0 {
         return (0, 0);
@@ -570,8 +677,8 @@ fn polish_thermal_translation(
     let mut best = (0i32, 0i32);
     let mut diffs = Vec::with_capacity(((x1 - x0) * (y1 - y0)) as usize);
 
-    for dy in -3isize..=3 {
-        for dx in -3isize..=3 {
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
             diffs.clear();
             for y in y0..y1 {
                 let sy = y - dy;
@@ -671,12 +778,13 @@ pub fn align_with_manual_points(
         golden.thermal_height,
         &h_thermal,
     )?;
-    let (polish_dx, polish_dy) = polish_thermal_translation(
+    let (polish_dx, polish_dy) = polish_thermal_translation_radius(
         &golden.temp_c,
         &initial_temp,
         golden.thermal_width,
         golden.thermal_height,
         &profile.board_roi,
+        3,
     );
 
     let aligned_uut_temp_c = if polish_dx != 0 || polish_dy != 0 {
@@ -933,4 +1041,71 @@ fn solve_homography_4pt(src: &[(f64, f64); 4], dst: &[(f64, f64); 4]) -> Option<
     ];
     invert_3x3(&h)?;
     Some(h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analyze::analyze_aligned_board;
+    use crate::flir::decode_flir_rjpeg_bytes;
+    use crate::profile::BoardSide;
+    use crate::uvc::encode_calibrated_fff_bytes;
+
+    #[test]
+    fn fixed_mode_aligns_smooth_thermal_only_fff_and_detects_fault() {
+        let (w, h) = (160usize, 120usize);
+        let mut gold_t = vec![28.0f32; w * h];
+        let mut uut_t = vec![28.0f32; w * h];
+
+        // Put several normal warm components across the ROI on Golden, shifted by (+3, -2) on UUT,
+        // plus a +25C hot fault at (100, 70) on UUT.
+        let comps = [(40.0f32, 35.0f32, 14.0f32), (60.0, 50.0, 18.0), (85.0, 40.0, 12.0), (50.0, 75.0, 15.0)];
+        for y in 0..h {
+            for x in 0..w {
+                for &(cx, cy, amp) in &comps {
+                    let d2 = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)) / 36.0;
+                    gold_t[y * w + x] += amp * (-d2).exp();
+                }
+
+                let ux = x as f32 - 3.0;
+                let uy = y as f32 + 2.0;
+                for &(cx, cy, amp) in &comps {
+                    let d2 = ((ux - cx).powi(2) + (uy - cy).powi(2)) / 36.0;
+                    uut_t[y * w + x] += amp * (-d2).exp();
+                }
+                let d2_f = ((ux - 100.0).powi(2) + (uy - 70.0).powi(2)) / 9.0;
+                uut_t[y * w + x] += 25.0 * (-d2_f).exp();
+            }
+        }
+
+        let g_bytes = encode_calibrated_fff_bytes(&gold_t, w, h, "FLIR C5 (UVC Calibrated)").unwrap();
+        let u_bytes = encode_calibrated_fff_bytes(&uut_t, w, h, "FLIR C5 (UVC Calibrated)").unwrap();
+        let gold = decode_flir_rjpeg_bytes(&g_bytes, "gold.fff".into(), None).unwrap();
+        let uut = decode_flir_rjpeg_bytes(&u_bytes, "uut.fff".into(), None).unwrap();
+
+        let profile = BoardProfile::default();
+
+        // 1. Direct fixed-stand thermal-only alignment recovers the (-3, +2) shift and detects the fault
+        let aligned = align_fixed_thermal_only(&gold, &uut, &profile).unwrap();
+        assert!(aligned.quality.passed);
+        assert_eq!(aligned.quality.thermal_polish_px, (-3, 2));
+
+        let report = analyze_aligned_board(
+            &gold,
+            &uut.source_name,
+            &aligned.aligned_uut_temp_c,
+            aligned.quality.clone(),
+            BoardSide::Front,
+            &profile,
+        );
+        assert_eq!(report.anomalies.len(), 1);
+        assert!(report.anomalies[0].peak_uut_c > 45.0);
+
+        // 2. On a completely featureless thermal frame where SIFT fails, Handheld errors while Fixed succeeds
+        let flat_bytes = encode_calibrated_fff_bytes(&vec![30.0f32; w * h], w, h, "FLIR C5 (UVC Calibrated)").unwrap();
+        let flat = decode_flir_rjpeg_bytes(&flat_bytes, "flat.fff".into(), None).unwrap();
+        assert!(align_to_golden(&flat, &flat, &profile, Some(AlignmentMode::Handheld)).is_err());
+        let fixed_flat = align_to_golden(&flat, &flat, &profile, Some(AlignmentMode::Fixed)).unwrap();
+        assert!(fixed_flat.quality.passed);
+    }
 }

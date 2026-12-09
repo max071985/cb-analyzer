@@ -5,7 +5,10 @@ import type {
   AnalysisReport,
   BoardProfile,
   BoardSide,
+  CameraCaptureItem,
+  CameraDeviceInfo,
   GoldenPreviewPayload,
+  ImportedCameraCapture,
   InspectionPayload,
   InspectionRecord,
   LiveAlignmentScore,
@@ -90,6 +93,47 @@ export const api = {
   appVersion: () => invoke<string>("app_version"),
   checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
   openReleaseUrl: (url: string) => invoke<void>("open_release_url", { url }),
+  saveSnapshotB64: (dataUrlB64: string, outPath: string) =>
+    invoke<string>("save_snapshot_b64", { dataUrlB64, outPath }),
+  listFlirCameras: () => invoke<CameraDeviceInfo[]>("list_flir_cameras"),
+  listFlirCameraCaptures: (deviceId: string, limit?: number) =>
+    invoke<CameraCaptureItem[]>("list_flir_camera_captures", {
+      deviceId,
+      limit: limit ?? null,
+    }),
+  importFlirCameraCapture: (
+    deviceId: string,
+    objectId: string,
+    fileName: string,
+    saveToPath?: string
+  ) =>
+    invoke<ImportedCameraCapture>("import_flir_camera_capture", {
+      deviceId,
+      objectId,
+      fileName,
+      saveToPath: saveToPath ?? null,
+    }),
+  triggerFlirCameraCapture: (deviceId: string) =>
+    invoke<void>("trigger_flir_camera_capture", { deviceId }),
+  startCameraWatch: (deviceId: string) =>
+    invoke<void>("start_camera_watch", { deviceId }),
+  stopCameraWatch: () => invoke<void>("stop_camera_watch"),
+  captureCalibratedUvc: (
+    framesB64: string[],
+    tMinC: number,
+    tMaxC: number,
+    maskHud: boolean,
+    stem: string,
+    saveToPath?: string
+  ) =>
+    invoke<ImportedCameraCapture>("capture_calibrated_uvc", {
+      framesB64,
+      tMinC,
+      tMaxC,
+      maskHud,
+      stem,
+      saveToPath: saveToPath ?? null,
+    }),
 
   pickJpegFile: async (title: string): Promise<string | null> => {
     const res = await open({
@@ -139,6 +183,41 @@ export const api = {
       title,
       defaultPath: `${defaultName}.cbtheme`,
       filters: [{ name: "CB Theme", extensions: ["cbtheme"] }],
+    });
+  },
+  pickSaveSnapshot: async (
+    defaultName: string,
+    title = "Save snapshot"
+  ): Promise<string | null> => {
+    return save({
+      title,
+      defaultPath: `${defaultName}.png`,
+      filters: [
+        { name: "PNG Image", extensions: ["png"] },
+        { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
+      ],
+    });
+  },
+  pickSaveRadiometricJpg: async (
+    defaultName: string,
+    title = "Save radiometric FLIR JPEG"
+  ): Promise<string | null> => {
+    const clean = defaultName.replace(/\.(jpe?g|fff)$/i, "");
+    return save({
+      title,
+      defaultPath: `${clean || "FLIR"}.jpg`,
+      filters: [{ name: "FLIR Radiometric JPEG", extensions: ["jpg", "jpeg"] }],
+    });
+  },
+  pickSaveCalibratedFff: async (
+    defaultName: string,
+    title = "Save calibrated FLIR .fff"
+  ): Promise<string | null> => {
+    const clean = defaultName.replace(/\.(jpe?g|fff)$/i, "");
+    return save({
+      title,
+      defaultPath: `${clean || "uvc-capture"}.fff`,
+      filters: [{ name: "FLIR Radiometric Frame", extensions: ["fff"] }],
     });
   },
 };

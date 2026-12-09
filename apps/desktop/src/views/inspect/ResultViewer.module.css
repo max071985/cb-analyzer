@@ -168,8 +168,21 @@
   bottom: var(--s4);
   transform: translateX(-50%);
   z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.layers > :first-child {
   box-shadow: var(--shadow-float);
   border-radius: var(--radius);
+}
+.snapBtn {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-float), 0 0 0 1px var(--line);
+}
+.snapBtn:hover:not(:disabled) {
+  background: var(--raised);
 }
 
 .resetChip {

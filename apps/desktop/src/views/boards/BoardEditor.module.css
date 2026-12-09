@@ -18,7 +18,7 @@
   background: var(--stage);
 }
 .strip { display: flex; flex-direction: column; gap: var(--s2); padding-bottom: var(--s3); }
-.strip > :first-child { align-self: flex-start; }
+.stripRow { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); flex-wrap: wrap; }
 .hint { color: var(--muted); font-size: var(--fs-sm); line-height: 1.35; min-height: 2.7em; }
 
 .stageWrap { position: relative; flex: 1; min-height: 0; display: flex; transition: opacity var(--dur) var(--ease); }
@@ -60,6 +60,8 @@
 .muted { color: var(--muted); font-size: var(--fs-sm); }
 
 .refRow { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.refBtns { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.ctaActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s2); margin-top: var(--s2); }
 .refInfo { color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; min-width: 0; }
 
 .zones { display: flex; flex-direction: column; gap: 2px; margin: 0 calc(var(--s2) * -1); }

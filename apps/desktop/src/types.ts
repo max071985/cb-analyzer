@@ -183,3 +183,38 @@ export interface UpdateCheckResult {
   published_at: string | null;
   notes: string | null;
 }
+
+export interface CameraDeviceInfo {
+  device_id: string;
+  friendly_name: string;
+  manufacturer: string;
+  description: string;
+  is_flir: boolean;
+  supports_remote_capture: boolean;
+}
+
+export interface CameraCaptureItem {
+  object_id: string;
+  file_name: string;
+  folder_path: string;
+  size_bytes: number;
+  modified_epoch_ms: number | null;
+}
+
+export interface ImportedCameraCapture {
+  local_path: string;
+  file_name: string;
+  size_bytes: number;
+  camera_model: string;
+  thermal_width: number;
+  thermal_height: number;
+}
+
+export interface CameraCaptureEvent {
+  device_id: string;
+  object_id: string;
+  file_name: string;
+  local_path: string;
+  size_bytes: number;
+  camera_model: string;
+}

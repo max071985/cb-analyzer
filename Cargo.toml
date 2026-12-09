@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/cb-core",
     "crates/cb-store",
+    "crates/cb-camera",
     "crates/cb-cli",
     "apps/desktop/src-tauri",
 ]

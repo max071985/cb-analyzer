@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "../../api";
+import { renderBoardPreviewSnapshot, safeFileStem, saveCanvasSnapshot } from "../../snapshot";
+import { useStore } from "../../state/SessionProvider";
 import { Button, ConfirmDialog, Dialog, Field, Icon, IconButton, NumberInput, Segmented, Select, Spinner, TextInput, useToast } from "../../ui";
 import { cx } from "../../ui/cx";
 import { useI18n } from "../../i18n";
 import { useStrings } from "../../useStrings";
 import type { AlignmentMode, BoardProfile, BoardSide, BoardZone, GoldenPreviewPayload, ProfileRecord, RectNorm } from "../../types";
+import { CameraSnapshotDialog } from "../live/CameraSnapshotDialog";
 import styles from "./BoardEditor.module.css";
 import { blankProfile, keyOf, newZoneId, refFilesOf, setRect, snapshot, toSave, type RefFiles, type Tool, type ZoneKey } from "./draft";
 import { errText, strings } from "./strings";
@@ -14,6 +17,9 @@ export interface BoardEditorProps {
   /** null = new board */
   record: ProfileRecord | null;
   initialSide: BoardSide;
+  watchDir?: string | null;
+  onChooseWatch?: () => void;
+  onStopWatch?: () => void;
   onClose(): void;
   onSaved(rec: ProfileRecord): void;
   onReferenceChanged(id: string, side: BoardSide): void;
@@ -28,10 +34,21 @@ interface Preview {
 
 type Busy = "save" | "reference" | null;
 
-export function BoardEditor({ record, initialSide, onClose, onSaved, onReferenceChanged, onDeleted }: BoardEditorProps) {
+export function BoardEditor({
+  record,
+  initialSide,
+  watchDir = null,
+  onChooseWatch,
+  onStopWatch,
+  onClose,
+  onSaved,
+  onReferenceChanged,
+  onDeleted,
+}: BoardEditorProps) {
   const s = useStrings(strings);
   const { locale } = useI18n();
   const toast = useToast();
+  const store = useStore();
 
   // The draft belongs to this editor from the first render on. `record` is read once: the parent
   // re-renders with fresh records (after onSaved, after a reference upload) and must not reset it.
@@ -49,6 +66,13 @@ export function BoardEditor({ record, initialSide, onClose, onSaved, onReference
   const [busy, setBusy] = useState<Busy>(null);
   const [askDiscard, setAskDiscard] = useState(false);
   const [askDelete, setAskDelete] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [savingSnap, setSavingSnap] = useState(false);
+
+  const busyRef = useRef<Busy>(null);
+  busyRef.current = busy;
+  const sideRef = useRef<BoardSide>(side);
+  sideRef.current = side;
 
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -183,6 +207,48 @@ export function BoardEditor({ record, initialSide, onClose, onSaved, onReference
     }
   };
 
+  const uploadReferenceFromPath = useCallback(
+    async (picked: string, target: BoardSide) => {
+      if (busyRef.current) return;
+      setBusy("reference");
+      try {
+        const id = draftRef.current.id;
+        if (!persistedRef.current) {
+          // A reference belongs to a saved board: save it first, with a default name if there is none.
+          const cur = draftRef.current;
+          const named = cur.name.trim() ? cur : { ...cur, name: s.defaultName };
+          if (named !== cur) setDraft((d) => (d.name.trim() ? d : { ...d, name: s.defaultName }));
+          const rec = await api.saveProfile(toSave(named));
+          persistedRef.current = true;
+          setPersisted(true);
+          setBaseline(snapshot(named));
+          onSaved(rec);
+        }
+        const payload = await api.uploadGoldenFromPath(id, target, picked);
+        // Only the reference changed in the database: keep the draft the user is editing.
+        const fileName = (target === "front" ? payload.record.golden_front_file : payload.record.golden_back_file) ?? picked;
+        setRefFiles((r) => ({ ...r, [target]: fileName }));
+        setPreviews((m) => ({ ...m, [target]: { file: fileName, payload } }));
+        setLoadError(null);
+        onReferenceChanged(id, target);
+        toast.show({ message: s.refAdded(sideWord(target)), tone: "ok" });
+      } catch (e) {
+        toast.show({ message: s.refFailed(errText(e)), tone: "error" });
+      } finally {
+        setBusy(null);
+      }
+    },
+    [onReferenceChanged, onSaved, s, toast],
+  );
+
+  // While BoardEditor is open, route watched-folder captures to the active side's reference.
+  useEffect(() => {
+    store.setFileInterceptor((path) => {
+      void uploadReferenceFromPath(path, sideRef.current);
+    });
+    return () => store.setFileInterceptor(null);
+  }, [store, uploadReferenceFromPath]);
+
   const chooseCapture = async () => {
     if (busy) return;
     const target = side;
@@ -194,34 +260,25 @@ export function BoardEditor({ record, initialSide, onClose, onSaved, onReference
       return;
     }
     if (!picked) return;
-    setBusy("reference");
+    await uploadReferenceFromPath(picked, target);
+  };
+
+  const savePreviewSnapshot = async () => {
+    if (!preview || savingSnap) return;
+    setSavingSnap(true);
     try {
-      const id = draftRef.current.id;
-      if (!persistedRef.current) {
-        // A reference belongs to a saved board: save it first, with a default name if there is none.
-        const cur = draftRef.current;
-        const named = cur.name.trim() ? cur : { ...cur, name: s.defaultName };
-        if (named !== cur) setDraft((d) => (d.name.trim() ? d : { ...d, name: s.defaultName }));
-        const rec = await api.saveProfile(toSave(named));
-        persistedRef.current = true;
-        setPersisted(true);
-        setBaseline(snapshot(named));
-        onSaved(rec);
-      }
-      const payload = await api.uploadGoldenFromPath(id, target, picked);
-      // Only the reference changed in the database: keep the draft the user is editing.
-      const fileName = (target === "front" ? payload.record.golden_front_file : payload.record.golden_back_file) ?? picked;
-      setRefFiles((r) => ({ ...r, [target]: fileName }));
-      setPreviews((m) => ({ ...m, [target]: { file: fileName, payload } }));
-      setLoadError(null);
-      onReferenceChanged(id, target);
-      toast.show({ message: s.refAdded(sideWord(target)), tone: "ok" });
+      const canvas = await renderBoardPreviewSnapshot(preview.clean_rgb_url, shapes);
+      const stem = safeFileStem(`${draft.name || "board"}-${side}-ref`, "board-ref");
+      const out = await saveCanvasSnapshot(canvas, stem, s.snapshotTitle);
+      if (out) toast.show({ message: s.snapshotSaved(out), tone: "ok" });
     } catch (e) {
-      toast.show({ message: s.refFailed(errText(e)), tone: "error" });
+      toast.show({ message: s.snapshotFailed(errText(e)), tone: "error" });
     } finally {
-      setBusy(null);
+      setSavingSnap(false);
     }
   };
+
+  const watchLabel = watchDir ? s.watchingFolder(watchDir.split(/[\\/]+/).filter(Boolean).pop() || watchDir) : s.watchFolder;
 
   const doDelete = async () => {
     const id = draftRef.current.id;
@@ -279,18 +336,23 @@ export function BoardEditor({ record, initialSide, onClose, onSaved, onReference
           <div className={styles.stageCol}>
             {hasReferenceUi && (
               <div className={styles.strip}>
-                <Segmented
-                  size="sm"
-                  label={s.toolLabel}
-                  value={tool}
-                  onChange={setTool}
-                  options={[
-                    { value: "select", label: s.toolSelect },
-                    { value: "roi", label: s.toolRoi },
-                    { value: "zone", label: s.toolZone },
-                    { value: "mask", label: s.toolMask },
-                  ]}
-                />
+                <div className={styles.stripRow}>
+                  <Segmented
+                    size="sm"
+                    label={s.toolLabel}
+                    value={tool}
+                    onChange={setTool}
+                    options={[
+                      { value: "select", label: s.toolSelect },
+                      { value: "roi", label: s.toolRoi },
+                      { value: "zone", label: s.toolZone },
+                      { value: "mask", label: s.toolMask },
+                    ]}
+                  />
+                  <Button size="sm" icon="camera" disabled={savingSnap} onClick={() => void savePreviewSnapshot()}>
+                    {s.saveSnapshot}
+                  </Button>
+                </div>
                 <p className={styles.hint}>{hints[tool]}</p>
               </div>
             )}
@@ -326,9 +388,25 @@ export function BoardEditor({ record, initialSide, onClose, onSaved, onReference
                   <>
                     <h3 className={styles.ctaTitle}>{s.ctaTitle(sideWord(side))}</h3>
                     <p className={styles.ctaBody}>{s.ctaBody}</p>
-                    <Button variant={ctaPrimary ? "primary" : "secondary"} onClick={chooseCapture}>
-                      {s.chooseCapture}
-                    </Button>
+                    <div className={styles.ctaActions}>
+                      <Button variant={ctaPrimary ? "primary" : "secondary"} onClick={chooseCapture}>
+                        {s.chooseCapture}
+                      </Button>
+                      {(onChooseWatch || onStopWatch) && (
+                        <Button
+                          variant="ghost"
+                          icon="folder"
+                          onClick={watchDir ? onStopWatch : onChooseWatch}
+                          title={watchDir ?? undefined}
+                        >
+                          {watchLabel}
+                        </Button>
+                      )}
+                      <Button variant="ghost" icon="camera" onClick={() => setCameraOpen(true)}>
+                        {s.openCamera}
+                      </Button>
+                    </div>
+                    {watchDir && <p className={styles.muted}>{s.watchHint}</p>}
                   </>
                 )}
               </div>
@@ -377,9 +455,12 @@ export function BoardEditor({ record, initialSide, onClose, onSaved, onReference
                         (preview.camera_model ? ` · ${preview.camera_model}` : "")
                       : s.loadingRef}
                   </p>
-                  <Button size="sm" disabled={busy !== null} aria-label={s.replaceLabel(sideWord(side))} onClick={chooseCapture}>
-                    {s.replace}
-                  </Button>
+                  <div className={styles.refBtns}>
+                    <Button size="sm" disabled={busy !== null} aria-label={s.replaceLabel(sideWord(side))} onClick={chooseCapture}>
+                      {s.replace}
+                    </Button>
+                    <IconButton icon="camera" size="sm" label={s.openCamera} onClick={() => setCameraOpen(true)} />
+                  </div>
                 </div>
               ) : (
                 <p className={styles.muted}>{s.noRefYet(sideWord(side))}</p>
@@ -483,6 +564,16 @@ export function BoardEditor({ record, initialSide, onClose, onSaved, onReference
           danger
           onConfirm={doDelete}
           onCancel={() => setAskDelete(false)}
+        />
+      )}
+      {cameraOpen && (
+        <CameraSnapshotDialog
+          defaultStem={`${draft.name || "board"}-${side}-camera`}
+          onImportCapture={(path) => {
+            setCameraOpen(false);
+            void uploadReferenceFromPath(path, side);
+          }}
+          onClose={() => setCameraOpen(false)}
         />
       )}
     </>

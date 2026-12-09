@@ -329,6 +329,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cb-camera"
+version = "0.1.0"
+dependencies = [
+ "cb-core",
+ "serde",
+ "thiserror 2.0.21",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "cb-cli"
 version = "0.1.0"
 dependencies = [
@@ -356,6 +367,7 @@ name = "cb-desktop"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "cb-camera",
  "cb-core",
  "cb-store",
  "image",

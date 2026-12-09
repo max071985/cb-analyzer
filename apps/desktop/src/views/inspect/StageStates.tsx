@@ -22,7 +22,15 @@ export function NoBoards({ onNew, onImport }: { onNew: () => void; onImport: () 
   );
 }
 
-export function NeedReference({ side, onChoose }: { side: BoardSide; onChoose: () => void }) {
+export function NeedReference({
+  side,
+  onChoose,
+  onOpenCamera,
+}: {
+  side: BoardSide;
+  onChoose: () => void;
+  onOpenCamera?: () => void;
+}) {
   const s = useStrings(strings);
   return (
     <div className={cx(styles.state, styles.drop)} data-testid="state-need-reference">
@@ -32,6 +40,11 @@ export function NeedReference({ side, onChoose }: { side: BoardSide; onChoose: (
         <Button variant="primary" onClick={onChoose}>
           {s.chooseReference}
         </Button>
+        {onOpenCamera && (
+          <Button variant="ghost" icon="camera" onClick={onOpenCamera}>
+            {s.cameraSnapshot}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -47,6 +60,7 @@ export interface ReadyProps {
   onWatch: () => void;
   onWarm: () => void;
   onMode: (m: AlignmentMode) => void;
+  onOpenCamera?: () => void;
 }
 
 export function Ready(p: ReadyProps) {
@@ -70,6 +84,11 @@ export function Ready(p: ReadyProps) {
         {!p.warming && (
           <Button variant="ghost" size="sm" onClick={p.onWarm}>
             {s.warmUp(p.soakSeconds)}
+          </Button>
+        )}
+        {p.onOpenCamera && (
+          <Button variant="ghost" size="sm" icon="camera" onClick={p.onOpenCamera}>
+            {s.cameraSnapshot}
           </Button>
         )}
         <Segmented

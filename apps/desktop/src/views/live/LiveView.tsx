@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { api } from "../../api";
 import { formatGuidance, useI18n, type Locale } from "../../i18n";
+import { captureVideoFrameCanvas, safeFileStem, saveCanvasSnapshot } from "../../snapshot";
 import type { AlignmentMode, BoardSide, LiveAlignmentScore, ProfileRecord } from "../../types";
-import { Button, Field, Icon, Segmented, Select, Slider, Spinner, Switch } from "../../ui";
+import { Button, Field, Icon, NumberInput, Segmented, Select, Slider, Spinner, Switch, useToast } from "../../ui";
 import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
 import styles from "./LiveView.module.css";
 import { strings } from "./strings";
+import { useFlirStorage } from "./useFlirStorage";
+import { useUvcCalibration } from "./useUvcCalibration";
 
 export interface LiveViewProps {
   record: ProfileRecord;
   side: BoardSide;
   mode: AlignmentMode;
   onModeChange(m: AlignmentMode): void;
+  onImportCapture(localPath: string): void;
   onExit(): void;
 }
 
@@ -89,9 +93,15 @@ export function LiveView(props: LiveViewProps) {
   return <Aim {...props} />;
 }
 
-function Aim({ record, side, mode, onModeChange, onExit }: LiveViewProps) {
+function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: LiveViewProps) {
   const s = useStrings(strings);
   const { locale } = useI18n();
+  const toast = useToast();
+  const flir = useFlirStorage({
+    autoImportDefault: true,
+    onImported: (path) => onImportCapture(path),
+  });
+  const uvcCal = useUvcCalibration();
   const profileId = record.profile.id;
   const refFile = (side === "front" ? record.golden_front_file : record.golden_back_file) ?? "";
   const refKey = `${profileId}|${side}|${refFile}`;
@@ -112,6 +122,7 @@ function Aim({ record, side, mode, onModeChange, onExit }: LiveViewProps) {
   const [scoreError, setScoreError] = useState("");
   const [ghost, setGhost] = useState<{ key: string; url: string } | null>(null);
   const [videoRatio, setVideoRatio] = useState(FRAME_W / FRAME_H);
+  const [savingSnap, setSavingSnap] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -362,6 +373,24 @@ function Aim({ record, side, mode, onModeChange, onExit }: LiveViewProps) {
   const camValue = deviceId || activeId;
   const percent = q ? Math.max(0, Math.min(100, Math.round(q.confidence_score))) : 0;
 
+  const saveCameraSnapshot = async () => {
+    const video = videoRef.current;
+    if (!video || !live || savingSnap) return;
+    const canvas = captureVideoFrameCanvas(video);
+    if (!canvas) return;
+    setSavingSnap(true);
+    try {
+      const stem = safeFileStem(`${record.profile.name || "camera"}-${side}`, "camera");
+      const out = await saveCanvasSnapshot(canvas, stem, s.snapshotTitle);
+      if (out) toast.show({ tone: "ok", message: s.snapshotSaved(out) });
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      toast.show({ tone: "error", message: s.snapshotFailed(why) });
+    } finally {
+      setSavingSnap(false);
+    }
+  };
+
   return (
     <div className={styles.root}>
       <div className={styles.stage}>
@@ -483,15 +512,109 @@ function Aim({ record, side, mode, onModeChange, onExit }: LiveViewProps) {
               if (!on) closeAudio();
             }}
           />
+          <div className={styles.flirBox}>
+            <div className={styles.flirRow}>
+              <span className={cx(styles.flirStatus, flir.activeCamera && styles.flirOk)}>
+                {flir.checking
+                  ? s.flirChecking
+                  : flir.activeCamera
+                    ? s.flirConnected(flir.activeCamera.friendly_name || flir.activeCamera.description || "FLIR")
+                    : s.flirDisconnected}
+              </span>
+              {!flir.activeCamera && (
+                <Button onClick={() => void flir.refreshCamera()}>{s.refreshCamera}</Button>
+              )}
+            </div>
+            {flir.activeCamera && (
+              <Switch
+                checked={flir.autoImport}
+                label={s.autoImport}
+                onChange={flir.setAutoImport}
+              />
+            )}
+          </div>
+          <div className={styles.flirBox}>
+            <div className={styles.flirRow}>
+              <span className={styles.uvcTitle}>{s.uvcCalSection}</span>
+              <span className={styles.flirStatus}>{s.uvcCalSetup}</span>
+            </div>
+            <div className={styles.uvcGrid}>
+              <Field label={s.uvcTMin}>
+                <NumberInput
+                  value={uvcCal.tMin}
+                  onChange={uvcCal.setTMin}
+                  min={-40}
+                  max={499}
+                  step={1}
+                  suffix="°C"
+                />
+              </Field>
+              <Field label={s.uvcTMax}>
+                <NumberInput
+                  value={uvcCal.tMax}
+                  onChange={uvcCal.setTMax}
+                  min={-39}
+                  max={500}
+                  step={1}
+                  suffix="°C"
+                />
+              </Field>
+            </div>
+            <Switch
+              checked={uvcCal.maskHud}
+              label={s.uvcMaskHud}
+              onChange={uvcCal.setMaskHud}
+            />
+          </div>
         </div>
 
         <div className={styles.actions}>
+          <Button
+            variant="primary"
+            icon="camera"
+            disabled={!live || uvcCal.capturing}
+            onClick={() =>
+              void uvcCal.captureAndImport(
+                videoRef.current,
+                `${record.profile.name || "board"}-${side}-uvc`,
+                onImportCapture,
+              )
+            }
+          >
+            {uvcCal.capturing ? s.capturingUvcFff : s.captureUvcFff}
+          </Button>
+          {flir.activeCamera && (
+            <Button
+              disabled={!flir.selectedCapture || flir.importing}
+              onClick={() => void flir.importSelected()}
+            >
+              {flir.importing ? s.importingCapture : s.importLatest}
+            </Button>
+          )}
+          {flir.activeCamera?.supports_remote_capture && (
+            <Button
+              disabled={flir.triggering}
+              onClick={() => void flir.triggerShutter()}
+            >
+              {flir.triggering ? s.triggeringShutter : s.triggerShutter}
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            disabled={!live || savingSnap}
+            onClick={() => void saveCameraSnapshot()}
+          >
+            {savingSnap ? s.savingSnapshot : s.savePreviewPng}
+          </Button>
           {cam.state === "off" || problem ? (
-            <Button variant="primary" onClick={start}>{s.start}</Button>
+            <Button onClick={start}>{s.start}</Button>
           ) : (
             <Button onClick={() => setWantOn(false)}>{s.stop}</Button>
           )}
           <Button variant="ghost" onClick={onExit}>{s.exit}</Button>
+          <p className={styles.uvcNote}>
+            {flir.activeCamera && flir.autoImport ? s.autoImportHint : s.uvcNote}
+          </p>
         </div>
       </aside>
     </div>

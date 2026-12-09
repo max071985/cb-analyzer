@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type KeyboardEvent, type PointerEvent as RPointerEvent } from "react";
-import { Segmented } from "../../ui";
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type KeyboardEvent, type PointerEvent as RPointerEvent, type Ref } from "react";
+import { renderInspectionPreviewSnapshot } from "../../snapshot";
+import { IconButton, Segmented } from "../../ui";
 import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
 import type { BoardSide, BoardZone, InspectionPayload, ThermalAnomaly } from "../../types";
@@ -22,6 +23,10 @@ interface VP {
   z: number;
 }
 
+export interface ResultViewerHandle {
+  captureSnapshot(): Promise<HTMLCanvasElement>;
+}
+
 export interface ResultViewerProps {
   payload: InspectionPayload;
   zones: BoardZone[];
@@ -32,12 +37,14 @@ export interface ResultViewerProps {
   hoverId: number | null;
   onSelect: (id: number | null) => void;
   onHover: (id: number | null) => void;
+  onSaveSnapshot?: () => void;
   dim?: boolean;
+  ref?: Ref<ResultViewerHandle>;
 }
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
-export function ResultViewer({ payload, zones, side, layer, onLayerChange, selectedId, hoverId, onSelect, onHover, dim }: ResultViewerProps) {
+export function ResultViewer({ payload, zones, side, layer, onLayerChange, selectedId, hoverId, onSelect, onHover, onSaveSnapshot, dim, ref }: ResultViewerProps) {
   const s = useStrings(strings);
   const fmt = useFmt();
   const fmtRef = useRef(fmt);
@@ -62,6 +69,20 @@ export function ResultViewer({ payload, zones, side, layer, onLayerChange, selec
   const { thermal_width: tw, thermal_height: th } = payload;
   const anomalies = payload.report.anomalies;
   const sorted = useMemo(() => [...anomalies].sort((a, b) => boxArea(b) - boxArea(a)), [anomalies]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      captureSnapshot: () =>
+        renderInspectionPreviewSnapshot({
+          payload,
+          layer,
+          comparePct: pct.current,
+          labels: { reference: sRef.current.reference, capture: sRef.current.capture },
+        }),
+    }),
+    [payload, layer],
+  );
 
   // ---- viewport ------------------------------------------------------------------------
   const clamp = useCallback((v: VP): VP => {
@@ -486,6 +507,9 @@ export function ResultViewer({ payload, zones, side, layer, onLayerChange, selec
 
       <div className={styles.layers} data-nopan>
         <Segmented label={s.layers} options={layerOptions} value={layer} onChange={onLayerChange} />
+        {onSaveSnapshot && (
+          <IconButton icon="camera" label={s.saveSnapshot} className={styles.snapBtn} onClick={onSaveSnapshot} />
+        )}
       </div>
       {legend}
 

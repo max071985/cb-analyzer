@@ -93,6 +93,11 @@ export class SessionStore {
   private chain: Promise<void> = Promise.resolve();
   private warmTimer: ReturnType<typeof setTimeout> | undefined;
   private initToken = 0;
+  private fileInterceptor: ((path: string) => void) | null = null;
+
+  setFileInterceptor = (fn: ((path: string) => void) | null) => {
+    this.fileInterceptor = fn;
+  };
 
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -403,6 +408,10 @@ export class SessionStore {
   /** `flir-file-detected`: the backend emits once per finished file. */
   onFileDetected = (path: string | null | undefined) => {
     if (!path) return;
+    if (this.fileInterceptor) {
+      this.fileInterceptor(path);
+      return;
+    }
     const rec = this.current;
     if (!rec) return;
     const { side } = this.state;

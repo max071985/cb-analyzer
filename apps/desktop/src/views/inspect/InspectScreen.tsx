@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { safeFileStem, saveCanvasSnapshot } from "../../snapshot";
 import { hasReference, otherSide, resultKey } from "../../state/session";
 import { useSessionState, useStore } from "../../state/SessionProvider";
 import type { InspectionPayload } from "../../types";
+import { useToast } from "../../ui";
+import { useStrings } from "../../useStrings";
+import { CameraSnapshotDialog } from "../live/CameraSnapshotDialog";
 import { ManualAlign } from "./ManualAlign";
 import { Panel } from "./Panel";
-import { LAYERS, ResultViewer, type Layer } from "./ResultViewer";
+import { LAYERS, ResultViewer, type Layer, type ResultViewerHandle } from "./ResultViewer";
 import { Busy, BusyChip, ErrorState, NoBoards, NeedReference, Ready } from "./StageStates";
+import { strings } from "./strings";
 import styles from "./InspectScreen.module.css";
 
 const serials = new WeakMap<object, number>();
@@ -24,6 +29,8 @@ export interface InspectScreenProps {
 export function InspectScreen({ onNewBoard }: InspectScreenProps) {
   const store = useStore();
   const st = useSessionState();
+  const s = useStrings(strings);
+  const toast = useToast();
   const rec = st.boards.find((b) => b.profile.id === st.boardId) ?? null;
   const side = st.side;
   const id = rec?.profile.id ?? "";
@@ -38,6 +45,21 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
   const [hoverId, setHoverId] = useState<number | null>(null);
   const [aligning, setAligning] = useState<string | null>(null);
   const [want, setWant] = useState<{ key: string; id: number } | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const viewerRef = useRef<ResultViewerHandle>(null);
+
+  const saveSnapshot = useCallback(async () => {
+    if (!viewerRef.current || !rec) return;
+    try {
+      const canvas = await viewerRef.current.captureSnapshot();
+      const stem = safeFileStem(`${rec.profile.name || "inspection"}-${side}-${layer}`, "inspection");
+      const out = await saveCanvasSnapshot(canvas, stem, s.snapshotTitle);
+      if (out) toast.show({ tone: "ok", message: s.snapshotSaved(out) });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      toast.show({ tone: "error", message: s.snapshotFailed(msg) });
+    }
+  }, [rec, side, layer, s, toast]);
 
   // finding to open on arrival after "Also on the back: no. 2"
   useEffect(() => {
@@ -62,6 +84,9 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
       if (e.code === "KeyE" && payload && !pending) {
         e.preventDefault();
         void store.exportReport();
+      } else if (e.code === "KeyS" && payload && !pending) {
+        e.preventDefault();
+        void saveSnapshot();
       }
       return;
     }
@@ -116,7 +141,17 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
   if (!hasReference(rec, side) && !pending) {
     return (
       <div className={styles.screen}>
-        <NeedReference side={side} onChoose={choose} />
+        <NeedReference side={side} onChoose={choose} onOpenCamera={() => setCameraOpen(true)} />
+        {cameraOpen && (
+          <CameraSnapshotDialog
+            defaultStem={`${rec.profile.name || "board"}-${side}-camera`}
+            onImportCapture={(path) => {
+              setCameraOpen(false);
+              store.inspectPath(path);
+            }}
+            onClose={() => setCameraOpen(false)}
+          />
+        )}
       </div>
     );
   }
@@ -140,7 +175,18 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
           onWatch={() => void store.chooseWatch()}
           onWarm={store.startWarm}
           onMode={store.setMode}
+          onOpenCamera={() => setCameraOpen(true)}
         />
+        {cameraOpen && (
+          <CameraSnapshotDialog
+            defaultStem={`${rec.profile.name || "board"}-${side}-camera`}
+            onImportCapture={(path) => {
+              setCameraOpen(false);
+              store.inspectPath(path);
+            }}
+            onClose={() => setCameraOpen(false)}
+          />
+        )}
       </div>
     );
   }
@@ -153,6 +199,7 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
     <div className={styles.screen} data-testid="state-result" data-rid={rid}>
       <div className={styles.stageCol}>
         <ResultViewer
+          ref={viewerRef}
           key={rid}
           payload={payload}
           zones={rec.profile.functional_zones}
@@ -163,6 +210,7 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
           hoverId={hoverId}
           onSelect={select}
           onHover={setHoverId}
+          onSaveSnapshot={() => void saveSnapshot()}
           dim={!!pending}
         />
         {pending && <BusyChip kind={pending.kind} />}
@@ -189,6 +237,8 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
           onNext={choose}
           onAlign={() => setAligning(rid)}
           onExport={() => void store.exportReport()}
+          onSaveSnapshot={() => void saveSnapshot()}
+          onOpenCamera={() => setCameraOpen(true)}
           onWatch={() => void store.chooseWatch()}
           onWarm={store.startWarm}
           onMode={store.setMode}
@@ -205,6 +255,16 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
             setAligning(null);
             store.runManual(u, g);
           }}
+        />
+      )}
+      {cameraOpen && (
+        <CameraSnapshotDialog
+          defaultStem={`${rec.profile.name || "board"}-${side}-camera`}
+          onImportCapture={(path) => {
+            setCameraOpen(false);
+            store.inspectPath(path);
+          }}
+          onClose={() => setCameraOpen(false)}
         />
       )}
     </div>

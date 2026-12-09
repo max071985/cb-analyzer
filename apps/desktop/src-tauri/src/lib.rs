@@ -8,11 +8,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use cb_core::flir::{decode_flir_rjpeg_bytes, read_capture_file};
 use cb_core::{
     AlignmentMode, AlignmentResult, AnalysisReport, BoardProfile, BoardSide, LiveAlignmentScore,
-    ThermalFrame, ThroughBoardMatch, align_to_golden, align_with_manual_points,
-    analyze_aligned_board, cap_dimensions, correlate_front_back, encode_rgb_png_bytes,
-    encode_rgba_png_bytes, recommended_render_scale, render_delta_image,
-    render_edge_wireframe_rgba, render_heat_blend_rgb, render_thermal_image, score_live_frame,
-    write_comparison_report_html,
+    ThermalFrame, ThroughBoardMatch, UvcCalibrationConfig, align_to_golden,
+    align_with_manual_points, analyze_aligned_board, build_calibrated_uvc_fff, cap_dimensions,
+    correlate_front_back, encode_rgb_png_bytes, encode_rgba_png_bytes, recommended_render_scale,
+    render_delta_image, render_edge_wireframe_rgba, render_heat_blend_rgb, render_thermal_image,
+    score_live_frame, write_comparison_report_html,
 };
 #[cfg(debug_assertions)]
 use cb_core::RectNorm;
@@ -112,10 +112,26 @@ impl Drop for WatchHandle {
     }
 }
 
+struct CameraWatchHandle {
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl Drop for CameraWatchHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
 struct AppState {
     store: Mutex<Store>,
     cache: Mutex<Caches>,
     watch: Mutex<Option<WatchHandle>>,
+    camera_watch: Mutex<Option<CameraWatchHandle>>,
+    data_dir: PathBuf,
     themes_dir: PathBuf,
 }
 
@@ -619,6 +635,283 @@ fn stop_watch_folder(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportedCameraCapture {
+    pub local_path: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub camera_model: String,
+    pub thermal_width: usize,
+    pub thermal_height: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CameraCaptureEvent {
+    pub device_id: String,
+    pub object_id: String,
+    pub file_name: String,
+    pub local_path: String,
+    pub size_bytes: u64,
+    pub camera_model: String,
+}
+
+fn write_exact_capture(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let parent = path.parent().ok_or("Invalid destination path")?;
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent).map_err(err_text)?;
+    }
+    let stem = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Invalid destination filename")?;
+    let tmp = parent.join(format!(".{stem}.{}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err_text(e));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err_text(e));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn download_and_validate_capture(
+    device_id: &str,
+    object_id: &str,
+    file_name: &str,
+    imports_dir: &Path,
+    save_to_path: Option<&Path>,
+) -> Result<ImportedCameraCapture, String> {
+    let bytes = cb_camera::read_capture_bytes(device_id, object_id).map_err(err_text)?;
+    let frame = decode_flir_rjpeg_bytes(&bytes, file_name.to_string(), None).map_err(err_text)?;
+    let local_path = match save_to_path {
+        Some(target) => write_exact_capture(target, &bytes)?,
+        None => cb_camera::write_unique_capture(imports_dir, file_name, &bytes).map_err(err_text)?,
+    };
+    Ok(ImportedCameraCapture {
+        local_path: local_path.display().to_string(),
+        file_name: file_name.to_string(),
+        size_bytes: bytes.len() as u64,
+        camera_model: frame.calibration.camera_model,
+        thermal_width: frame.thermal_width,
+        thermal_height: frame.thermal_height,
+    })
+}
+
+#[tauri::command(async)]
+fn list_flir_cameras() -> Result<Vec<cb_camera::CameraDeviceInfo>, String> {
+    cb_camera::list_cameras().map_err(err_text)
+}
+
+#[tauri::command(async)]
+fn list_flir_camera_captures(
+    device_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<cb_camera::CameraCaptureItem>, String> {
+    cb_camera::list_captures(&device_id, limit).map_err(err_text)
+}
+
+#[tauri::command(async)]
+fn import_flir_camera_capture(
+    device_id: String,
+    object_id: String,
+    file_name: String,
+    save_to_path: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ImportedCameraCapture, String> {
+    let imports_dir = state.data_dir.join("camera-imports");
+    let target = save_to_path.as_deref().map(Path::new);
+    download_and_validate_capture(&device_id, &object_id, &file_name, &imports_dir, target)
+}
+
+#[tauri::command(async)]
+fn trigger_flir_camera_capture(device_id: String) -> Result<(), String> {
+    cb_camera::trigger_remote_capture(&device_id).map_err(err_text)
+}
+
+fn sleep_checking_stop(stop: &AtomicBool, total: std::time::Duration) -> bool {
+    let step = std::time::Duration::from_millis(50);
+    let mut elapsed = std::time::Duration::ZERO;
+    while elapsed < total {
+        if stop.load(Ordering::Relaxed) {
+            return true;
+        }
+        let d = step.min(total - elapsed);
+        std::thread::sleep(d);
+        elapsed += d;
+    }
+    stop.load(Ordering::Relaxed)
+}
+
+#[tauri::command(async)]
+fn start_camera_watch(
+    device_id: String,
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let imports_dir = state.data_dir.join("camera-imports");
+    let initial = cb_camera::list_captures(&device_id, None).map_err(err_text)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+
+    let join = std::thread::Builder::new()
+        .name("cb-camera-watch".into())
+        .spawn(move || {
+            let mut active_device_id = device_id;
+            let mut tracker = cb_camera::CaptureDiffTracker::new();
+            tracker.seed(&initial);
+            let mut retries: HashMap<String, u8> = HashMap::new();
+
+            while !sleep_checking_stop(&stop2, std::time::Duration::from_millis(750)) {
+                let items = match cb_camera::list_captures(&active_device_id, None) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        if let Ok(cams) = cb_camera::list_cameras()
+                            && let Some(flir) = cams.into_iter().find(|c| c.is_flir)
+                            && flir.device_id != active_device_id
+                        {
+                            active_device_id = flir.device_id;
+                            continue;
+                        }
+                        if sleep_checking_stop(&stop2, std::time::Duration::from_millis(750)) {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                for item in tracker.update(&items) {
+                    if stop2.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    match download_and_validate_capture(
+                        &active_device_id,
+                        &item.object_id,
+                        &item.file_name,
+                        &imports_dir,
+                        None,
+                    ) {
+                        Ok(imported) => {
+                            retries.remove(&item.object_id);
+                            tracker.mark_handled(&item);
+                            let _ = app_handle.emit(
+                                "flir-camera-capture",
+                                CameraCaptureEvent {
+                                    device_id: active_device_id.clone(),
+                                    object_id: item.object_id,
+                                    file_name: imported.file_name,
+                                    local_path: imported.local_path,
+                                    size_bytes: imported.size_bytes,
+                                    camera_model: imported.camera_model,
+                                },
+                            );
+                        }
+                        Err(_) => {
+                            let tries = retries.entry(item.object_id.clone()).or_insert(0);
+                            *tries += 1;
+                            if *tries >= 3 {
+                                retries.remove(&item.object_id);
+                                tracker.mark_handled(&item);
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .map_err(err_text)?;
+
+    let old = lock(&state.camera_watch).replace(CameraWatchHandle {
+        stop,
+        join: Some(join),
+    });
+    drop(old);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn stop_camera_watch(state: State<'_, AppState>) -> Result<(), String> {
+    let old = lock(&state.camera_watch).take();
+    drop(old);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn capture_calibrated_uvc(
+    frames_b64: Vec<String>,
+    t_min_c: f32,
+    t_max_c: f32,
+    mask_hud: bool,
+    stem: String,
+    save_to_path: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ImportedCameraCapture, String> {
+    if frames_b64.is_empty() || frames_b64.len() > 16 {
+        return Err("Expected 1..=16 UVC frames.".into());
+    }
+    let total_b64: usize = frames_b64.iter().map(|s| s.len()).sum();
+    if total_b64 > MAX_SNAPSHOT_B64_BYTES {
+        return Err("UVC frame burst exceeds size limit.".into());
+    }
+    let mut frames = Vec::with_capacity(frames_b64.len());
+    for f in &frames_b64 {
+        let raw_b64 = f.split(',').next_back().unwrap_or(f);
+        frames.push(B64.decode(raw_b64.trim()).map_err(err_text)?);
+    }
+
+    let cfg = UvcCalibrationConfig {
+        t_min_c,
+        t_max_c,
+        mask_flir_c5_hud: mask_hud,
+        target_width: 160,
+        target_height: 120,
+    };
+    let out = build_calibrated_uvc_fff(&frames, &cfg).map_err(err_text)?;
+    let clean_stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let file_name = format!(
+        "{}.fff",
+        if clean_stem.trim_matches('-').is_empty() {
+            "uvc-capture"
+        } else {
+            clean_stem.trim_matches('-')
+        }
+    );
+
+    let frame = decode_flir_rjpeg_bytes(&out.fff_bytes, file_name.clone(), None).map_err(err_text)?;
+    let local_path = match save_to_path {
+        Some(p) => {
+            let mut target = PathBuf::from(p);
+            if target.extension().is_none() {
+                target.set_extension("fff");
+            }
+            write_exact_capture(&target, &out.fff_bytes)?
+        }
+        None => cb_camera::write_unique_capture(
+            &state.data_dir.join("camera-imports"),
+            &file_name,
+            &out.fff_bytes,
+        )
+        .map_err(err_text)?,
+    };
+
+    Ok(ImportedCameraCapture {
+        local_path: local_path.display().to_string(),
+        file_name,
+        size_bytes: out.fff_bytes.len() as u64,
+        camera_model: frame.calibration.camera_model,
+        thermal_width: frame.thermal_width,
+        thermal_height: frame.thermal_height,
+    })
+}
+
 #[tauri::command(async)]
 fn list_inspections(
     profile_id: String,
@@ -731,6 +1024,91 @@ async fn check_for_updates(app: AppHandle) -> Result<updater::UpdateCheckResult,
 #[tauri::command]
 fn open_release_url(url: String) -> Result<(), String> {
     updater::open_release_url(&url)
+}
+
+const MAX_SNAPSHOT_B64_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SNAPSHOT_RAW_BYTES: usize = 24 * 1024 * 1024;
+
+/// Validates, optionally transcodes, and atomically writes a PNG/JPEG snapshot to `out_path`.
+pub fn save_snapshot_bytes(data_url_b64: &str, out_path: &Path) -> Result<PathBuf, String> {
+    if data_url_b64.is_empty() || data_url_b64.len() > MAX_SNAPSHOT_B64_BYTES {
+        return Err("Snapshot payload is empty or exceeds size limit.".into());
+    }
+
+    let mut target = out_path.to_path_buf();
+    let ext = match target.extension().and_then(|e| e.to_str()) {
+        None => {
+            let mut s = target.into_os_string();
+            s.push(".png");
+            target = PathBuf::from(s);
+            "png".to_string()
+        }
+        Some(e) if e.eq_ignore_ascii_case("png") => "png".to_string(),
+        Some(e) if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => {
+            "jpg".to_string()
+        }
+        Some(_) => return Err("Snapshots must be saved as .png, .jpg, or .jpeg.".into()),
+    };
+
+    let raw_b64 = data_url_b64.split(',').next_back().unwrap_or(data_url_b64);
+    let bytes = B64.decode(raw_b64.trim()).map_err(err_text)?;
+    if bytes.is_empty() || bytes.len() > MAX_SNAPSHOT_RAW_BYTES {
+        return Err("Decoded snapshot is empty or exceeds 24 MiB limit.".into());
+    }
+
+    let is_png = bytes.starts_with(b"\x89PNG\r\n\x1a\n");
+    let is_jpeg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+    if !is_png && !is_jpeg {
+        return Err("Snapshot data is not a valid PNG or JPEG image.".into());
+    }
+
+    let out_bytes = if (ext == "png" && is_png) || (ext == "jpg" && is_jpeg) {
+        bytes
+    } else {
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(256 * 1024 * 1024);
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .map_err(err_text)?;
+        reader.limits(limits);
+        let rgb = reader.decode().map_err(err_text)?.to_rgb8();
+        if ext == "png" {
+            encode_rgb_png_bytes(&rgb).map_err(err_text)?
+        } else {
+            let mut buf = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 92)
+                .encode_image(&rgb)
+                .map_err(err_text)?;
+            buf
+        }
+    };
+
+    let parent = target.parent().ok_or("Invalid destination path")?;
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent).map_err(err_text)?;
+    }
+    let stem = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Invalid destination filename")?;
+    let tmp = parent.join(format!(".{stem}.{}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, &out_bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err_text(e));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err_text(e));
+    }
+    Ok(target)
+}
+
+#[tauri::command(async)]
+fn save_snapshot_b64(data_url_b64: String, out_path: String) -> Result<String, String> {
+    let written = save_snapshot_bytes(&data_url_b64, Path::new(&out_path))?;
+    Ok(written.display().to_string())
 }
 
 fn resolve_data_dir_from(
@@ -865,6 +1243,8 @@ pub fn run() {
                 store: Mutex::new(store),
                 cache: Mutex::new(Caches::default()),
                 watch: Mutex::new(None),
+                camera_watch: Mutex::new(None),
+                data_dir,
                 themes_dir,
             });
             Ok(())
@@ -884,6 +1264,13 @@ pub fn run() {
             score_live_frame_b64,
             start_watch_folder,
             stop_watch_folder,
+            list_flir_cameras,
+            list_flir_camera_captures,
+            import_flir_camera_capture,
+            trigger_flir_camera_capture,
+            start_camera_watch,
+            stop_camera_watch,
+            capture_calibrated_uvc,
             list_inspections,
             list_themes,
             install_theme,
@@ -893,6 +1280,7 @@ pub fn run() {
             app_version,
             check_for_updates,
             open_release_url,
+            save_snapshot_b64,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -975,5 +1363,27 @@ mod tests {
         std::fs::remove_file(dst.join("kapton.cbtheme")).unwrap();
         seed_bundled_themes_from(&[src], &dst);
         assert!(!dst.join("kapton.cbtheme").exists());
+    }
+
+    #[test]
+    fn save_snapshot_bytes_validates_format_magic_and_transcodes() {
+        let dir = tmp("snap");
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([10, 20, 30]));
+        let png = encode_rgb_png_bytes(&img).unwrap();
+        let data_url = format!("data:image/png;base64,{}", B64.encode(&png));
+
+        // 1. Saves PNG directly (and appends .png when extension omitted)
+        let out_png = save_snapshot_bytes(&data_url, &dir.join("shot")).unwrap();
+        assert_eq!(out_png.file_name().unwrap(), "shot.png");
+        assert!(std::fs::read(&out_png).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // 2. Transcodes PNG -> JPEG when .jpg extension requested
+        let out_jpg = save_snapshot_bytes(&data_url, &dir.join("shot.jpg")).unwrap();
+        assert!(std::fs::read(&out_jpg).unwrap().starts_with(&[0xFF, 0xD8, 0xFF]));
+
+        // 3. Rejects non-image extension and non-image bytes
+        assert!(save_snapshot_bytes(&data_url, &dir.join("evil.exe")).is_err());
+        let bad = B64.encode(b"not an image");
+        assert!(save_snapshot_bytes(&bad, &dir.join("bad.png")).is_err());
     }
 }
