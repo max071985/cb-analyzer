@@ -12,7 +12,7 @@ use cb_core::{
     align_with_manual_points, analyze_aligned_board, build_calibrated_uvc_fff, cap_dimensions,
     correlate_front_back, encode_rgb_png_bytes, encode_rgba_png_bytes, recommended_render_scale,
     render_delta_image, render_edge_wireframe_rgba, render_heat_blend_rgb, render_thermal_image,
-    score_live_frame, write_comparison_report_html,
+    UVC_CALIBRATED_CAMERA_MODEL, score_live_frame, write_comparison_report_html,
 };
 #[cfg(debug_assertions)]
 use cb_core::RectNorm;
@@ -236,6 +236,13 @@ pub struct InspectionPayload {
     pub env_delta_map: Vec<f32>,
     pub t_min: f32,
     pub t_max: f32,
+    /// `CameraInfo` model of the capture and of the reference, so the UI can warn when they
+    /// were taken with different capture methods.
+    pub uut_camera_model: String,
+    pub golden_camera_model: String,
+    /// True when the requested Handheld mode was replaced by Stand because a calibrated video
+    /// capture (no visible-light photo) is involved.
+    pub forced_stand: bool,
 }
 
 fn to_data_url_rgb(img: &image::RgbImage) -> Result<String, String> {
@@ -283,8 +290,10 @@ pub fn build_golden_payload(
 
 pub fn build_inspection_payload(
     golden: &ThermalFrame,
+    uut: &ThermalFrame,
     aligned: &AlignmentResult,
     report: &AnalysisReport,
+    forced_stand: bool,
 ) -> Result<InspectionPayload, String> {
     let w = golden.thermal_width;
     let h = golden.thermal_height;
@@ -312,7 +321,30 @@ pub fn build_inspection_payload(
         env_delta_map: report.env_delta_map.clone(),
         t_min,
         t_max,
+        uut_camera_model: uut.calibration.camera_model.clone(),
+        golden_camera_model: golden.calibration.camera_model.clone(),
+        forced_stand,
     })
+}
+
+/// True for captures made by calibrated video capture (`cb_core::uvc`): thermal only, no
+/// visible-light photo.
+pub fn is_calibrated_video(frame: &ThermalFrame) -> bool {
+    frame.calibration.camera_model == UVC_CALIBRATED_CAMERA_MODEL
+}
+
+/// The alignment mode actually used: calibrated video captures carry no visible-light photo, so
+/// feature matching may not lock and only `Fixed` has the thermal-only fallback.
+pub fn effective_mode(
+    golden: &ThermalFrame,
+    uut: &ThermalFrame,
+    requested: AlignmentMode,
+) -> AlignmentMode {
+    if is_calibrated_video(golden) || is_calibrated_video(uut) {
+        AlignmentMode::Fixed
+    } else {
+        requested
+    }
 }
 
 /// Aligns `uut` to `golden` and analyses the result. Pure compute, no locks.
@@ -426,13 +458,14 @@ fn run_inspection_from_path(
         decode_flir_rjpeg_bytes(&uut_bytes, src_name, profile.emissivity_override)
             .map_err(err_text)?,
     );
-    let (aligned, report) = compute_inspection(&golden, &uut, &profile, side, mode)?;
+    let used = effective_mode(&golden, &uut, mode);
+    let (aligned, report) = compute_inspection(&golden, &uut, &profile, side, used)?;
 
     lock(&state.store)
-        .save_inspection(&profile_id, side, mode, &uut_bytes, &report)
+        .save_inspection(&profile_id, side, used, &uut_bytes, &report)
         .map_err(err_text)?;
 
-    let payload = build_inspection_payload(&golden, &aligned, &report)?;
+    let payload = build_inspection_payload(&golden, &uut, &aligned, &report, used != mode)?;
     lock(&state.cache).put_inspection(
         generation,
         side,
@@ -485,7 +518,7 @@ fn run_manual_alignment(
         side,
         &cached.profile,
     );
-    let payload = build_inspection_payload(&cached.golden, &aligned, &report)?;
+    let payload = build_inspection_payload(&cached.golden, &cached.uut, &aligned, &report, false)?;
     lock(&state.cache).put_inspection(
         generation,
         side,
@@ -582,11 +615,12 @@ fn start_watch_folder(
     folder_path: String,
     app_handle: AppHandle,
     state: State<'_, AppState>,
-) -> Result<(), String> {
+) -> Result<watch::FolderSummary, String> {
     let path = PathBuf::from(&folder_path);
     if !path.is_dir() {
         return Err(format!("Not a folder: {folder_path}"));
     }
+    let summary = watch::scan_folder(&path);
     let (tx, rx) = channel::<PathBuf>();
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         if let Ok(event) = res
@@ -625,7 +659,7 @@ fn start_watch_folder(
     };
     let old = lock(&state.watch).replace(new);
     drop(old); // joins the previous settle thread, outside the lock
-    Ok(())
+    Ok(summary)
 }
 
 #[tauri::command(async)]
@@ -643,6 +677,11 @@ pub struct ImportedCameraCapture {
     pub camera_model: String,
     pub thermal_width: usize,
     pub thermal_height: usize,
+    /// Calibrated video capture only: frames averaged and the share of valid pixels that hit the
+    /// bottom / top of the entered scale (clipped readings).
+    pub frames_averaged: Option<usize>,
+    pub clipped_low_pct: Option<f32>,
+    pub clipped_high_pct: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -696,6 +735,9 @@ fn download_and_validate_capture(
         camera_model: frame.calibration.camera_model,
         thermal_width: frame.thermal_width,
         thermal_height: frame.thermal_height,
+        frames_averaged: None,
+        clipped_low_pct: None,
+        clipped_high_pct: None,
     })
 }
 
@@ -909,6 +951,9 @@ fn capture_calibrated_uvc(
         camera_model: frame.calibration.camera_model,
         thermal_width: frame.thermal_width,
         thermal_height: frame.thermal_height,
+        frames_averaged: Some(out.frames_averaged),
+        clipped_low_pct: Some(out.clipped_low_pct),
+        clipped_high_pct: Some(out.clipped_high_pct),
     })
 }
 
@@ -1301,6 +1346,42 @@ mod tests {
         ));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn calibrated_video_captures_force_stand_alignment() {
+        let (w, h) = (16usize, 12usize);
+        let fff = cb_core::encode_calibrated_fff_bytes(
+            &vec![30.0f32; w * h],
+            w,
+            h,
+            UVC_CALIBRATED_CAMERA_MODEL,
+        )
+        .unwrap();
+        let cal = decode_flir_rjpeg_bytes(&fff, "uvc.fff".into(), None).unwrap();
+        assert!(is_calibrated_video(&cal));
+
+        let other =
+            cb_core::encode_calibrated_fff_bytes(&vec![30.0f32; w * h], w, h, "FLIR C5").unwrap();
+        let rjpeg_like = decode_flir_rjpeg_bytes(&other, "FLIR0001.fff".into(), None).unwrap();
+        assert!(!is_calibrated_video(&rjpeg_like));
+
+        assert_eq!(
+            effective_mode(&rjpeg_like, &cal, AlignmentMode::Handheld),
+            AlignmentMode::Fixed
+        );
+        assert_eq!(
+            effective_mode(&cal, &rjpeg_like, AlignmentMode::Handheld),
+            AlignmentMode::Fixed
+        );
+        assert_eq!(
+            effective_mode(&rjpeg_like, &rjpeg_like, AlignmentMode::Handheld),
+            AlignmentMode::Handheld
+        );
+        assert_eq!(
+            effective_mode(&rjpeg_like, &rjpeg_like, AlignmentMode::Fixed),
+            AlignmentMode::Fixed
+        );
     }
 
     #[test]

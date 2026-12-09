@@ -9,6 +9,7 @@ import { useStrings } from "../../useStrings";
 import styles from "./LiveView.module.css";
 import { strings } from "./strings";
 import { useFlirStorage } from "./useFlirStorage";
+import { CLIP_LIMIT, COLOUR_LIMIT, usePreflight } from "./usePreflight";
 import { useUvcCalibration } from "./useUvcCalibration";
 
 export interface LiveViewProps {
@@ -135,6 +136,18 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
   camRef.current = cam;
 
   const live = cam.state === "live";
+  // Pre-flight for "Capture calibrated (.fff)": the same checks as the Calibrated video dialog.
+  const preflight = usePreflight(videoRef, live);
+  const calColour = !!preflight && preflight.colourFrac > COLOUR_LIMIT;
+  const calProblem = !uvcCal.validRange
+    ? s.uvcRangeInvalid
+    : calColour
+      ? s.chkColour(Math.round(preflight!.colourFrac * 100))
+      : preflight && preflight.highFrac > CLIP_LIMIT
+        ? s.chkClipHigh(Math.round(preflight.highFrac * 100))
+        : preflight && preflight.lowFrac > CLIP_LIMIT
+          ? s.chkClipLow(Math.round(preflight.lowFrac * 100))
+          : null;
 
   useEffect(() => {
     mounted.current = true;
@@ -519,7 +532,7 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
                   ? s.flirChecking
                   : flir.activeCamera
                     ? s.flirConnected(flir.activeCamera.friendly_name || flir.activeCamera.description || "FLIR")
-                    : s.flirDisconnected}
+                    : `${s.flirDisconnected} ${s.usbStepAwake}`}
               </span>
               {!flir.activeCamera && (
                 <Button onClick={() => void flir.refreshCamera()}>{s.refreshCamera}</Button>
@@ -565,6 +578,11 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
               label={s.uvcMaskHud}
               onChange={uvcCal.setMaskHud}
             />
+            {live && calProblem && (
+              <p className={styles.flirStatus} role="status" data-testid="aim-cal-check">
+                {calProblem}
+              </p>
+            )}
           </div>
         </div>
 
@@ -572,7 +590,7 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
           <Button
             variant="primary"
             icon="camera"
-            disabled={!live || uvcCal.capturing}
+            disabled={!live || uvcCal.capturing || !uvcCal.validRange || calColour}
             onClick={() =>
               void uvcCal.captureAndImport(
                 videoRef.current,

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { isCalibratedVideo } from "../../captureMethods";
 import { formatAnomalyHints, formatGuidance, useI18n } from "../../i18n";
 import { strings as shellStrings } from "../../state/strings";
 import { Button, Icon, Menu, MenuItem, Popover } from "../../ui";
@@ -30,6 +31,7 @@ export interface PanelProps {
   onExport: () => void;
   onSaveSnapshot: () => void;
   onOpenCamera: () => void;
+  onCalibrated: () => void;
   onWatch: () => void;
   onWarm: () => void;
   onMode: (m: AlignmentMode) => void;
@@ -49,6 +51,8 @@ export function Panel(p: PanelProps) {
   const median = report.stats.raw_delta_median_c;
   const shift = report.stats.global_shift_warning;
   const guidance = formatGuidance(report.alignment.guidance, locale);
+  const calCapture = isCalibratedVideo(p.payload.uut_camera_model);
+  const calReference = isCalibratedVideo(p.payload.golden_camera_model);
 
   const listRef = useRef<HTMLUListElement>(null);
   useEffect(() => {
@@ -91,6 +95,16 @@ export function Panel(p: PanelProps) {
             </p>
           )}
           {weak && n === 0 && <p className={styles.note}>{s.weakEmpty}</p>}
+          {calCapture !== calReference && (
+            <div className={styles.caution} role="note" data-testid="mixed-methods">
+              <Icon name="warning" size={16} />
+              <div>
+                <p className={styles.cautionTitle}>{s.mixedMethodsTitle}</p>
+                <p className={styles.note}>{calCapture ? s.mixedMethodsCalCapture : s.mixedMethodsCalReference}</p>
+              </div>
+            </div>
+          )}
+          {p.payload.forced_stand && <p className={styles.note}>{s.forcedStand}</p>}
         </header>
 
         {n > 0 && (
@@ -215,6 +229,9 @@ export function Panel(p: PanelProps) {
               </MenuItem>
               <MenuItem icon="image" onSelect={p.onOpenCamera}>
                 {s.cameraSnapshot}
+              </MenuItem>
+              <MenuItem icon="camera" onSelect={p.onCalibrated}>
+                {s.calibratedVideo}
               </MenuItem>
               <MenuItem icon="target" onSelect={p.onAlign}>
                 {s.alignByHand}

@@ -1,5 +1,12 @@
 import { defineStrings } from "../useStrings";
 
+const ruPlural = new Intl.PluralRules("ru");
+/** Russian noun form for `n`: one / few / many. */
+const ru3 = (n: number, one: string, few: string, many: string) => {
+  const c = ruPlural.select(n);
+  return c === "one" ? one : c === "few" ? few : many;
+};
+
 /** App shell and session-store messages. */
 export const strings = defineStrings({
   en: {
@@ -26,6 +33,16 @@ export const strings = defineStrings({
     referenceSaved: (side: string) => `Reference for the ${side} saved`,
     watchFailed: (e: string) => `Could not watch that folder. ${e}`,
     watchSkipped: (side: string) => `New capture ignored: this board has no ${side} reference yet.`,
+    watchStarted: (dir: string) => `Watching ${dir}. Each new .jpg or .fff saved there from now on is inspected.`,
+    watchStartedExisting: (n: number) =>
+      `Watching. The ${n} ${n === 1 ? "capture" : "captures"} already in this folder ${n === 1 ? "is" : "are"} left alone: only files saved from now on are inspected.`,
+    watchWrongLevel: (sub: string, n: number) =>
+      `This folder has no captures of its own, but its subfolder ${sub} has ${n}. Only the folder you pick is watched, not its subfolders.`,
+    watchSubfolder: (sub: string) => `Watch ${sub}`,
+    watchOnlyImages: (n: number) =>
+      `This folder has ${n} ${n === 1 ? "image" : "images"} (PNG, BMP…) but no .jpg or .fff captures. Screenshots and exported pictures have no temperatures: save or copy the camera's original files here.`,
+    watchNeedsReference: (side: string) =>
+      `Watching, but the ${side} has no reference yet: new captures are skipped until you add one.`,
     addBoardFirst: "Add a board first, then drop the capture again.",
     themeInstalled: (name: string) => `Theme ${name} installed`,
     themeFailed: (e: string) => `Could not install the theme. ${e}`,
@@ -65,6 +82,16 @@ export const strings = defineStrings({
     referenceSaved: (side: string) => `Эталон (${side}) сохранён`,
     watchFailed: (e: string) => `Не удалось следить за этой папкой. ${e}`,
     watchSkipped: (side: string) => `Новый снимок пропущен: у платы нет эталона (${side}).`,
+    watchStarted: (dir: string) => `Слежу за ${dir}. Каждый новый .jpg или .fff, сохранённый туда с этого момента, будет проверен.`,
+    watchStartedExisting: (n: number) =>
+      `Слежу. ${n} ${ru3(n, "снимок", "снимка", "снимков")} в папке уже ${ru3(n, "лежит", "лежат", "лежат")} и не проверяются: проверяются только файлы, сохранённые с этого момента.`,
+    watchWrongLevel: (sub: string, n: number) =>
+      `В самой папке нет снимков, но во вложенной папке ${sub} их ${n}. Слежение идёт только за выбранной папкой, без вложенных.`,
+    watchSubfolder: (sub: string) => `Следить за ${sub}`,
+    watchOnlyImages: (n: number) =>
+      `В папке ${n} ${ru3(n, "изображение", "изображения", "изображений")} (PNG, BMP…), но нет снимков .jpg или .fff. В скриншотах и экспортированных картинках нет температур: сохраняйте или копируйте сюда исходные файлы камеры.`,
+    watchNeedsReference: (side: string) =>
+      `Слежу, но у стороны (${side}) ещё нет эталона: новые снимки будут пропускаться, пока вы его не добавите.`,
     addBoardFirst: "Сначала добавьте плату, затем перетащите снимок ещё раз.",
     themeInstalled: (name: string) => `Тема «${name}» установлена`,
     themeFailed: (e: string) => `Не удалось установить тему. ${e}`,

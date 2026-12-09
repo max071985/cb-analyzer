@@ -46,6 +46,9 @@ export function formatGuidance(lines: string[], locale: Locale): string[] {
     if (line === "Manual 4-point alignment applied") {
       return "Применена ручная привязка по 4 точкам";
     }
+    if (line === "Fixed-stand thermal alignment applied") {
+      return "Применено совмещение по тепловому изображению (штатив)";
+    }
     if (line.startsWith("Align board inside frame — searching")) {
       return "Поместите плату в кадр — поиск ключевых точек...";
     }

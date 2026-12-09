@@ -127,3 +127,17 @@
 .next { flex: 1; }
 .moreBtn { width: 34px; padding: 0; }
 .sep { height: 1px; margin: var(--s1) var(--s2); background: var(--line); }
+
+/* Capture and reference taken with different capture methods */
+.caution {
+  display: flex;
+  gap: var(--s2);
+  align-items: flex-start;
+  margin-top: var(--s2);
+  padding: var(--s2) var(--s3);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+}
+.caution > svg { flex: none; margin-top: 2px; color: var(--warn); }
+.cautionTitle { font-size: var(--fs-sm); font-weight: 600; }

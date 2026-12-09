@@ -29,6 +29,8 @@ export const strings = defineStrings({
     errInspect: "Could not compare this capture",
     errReference: "Could not save this reference",
     errHint: "Use an original unmodified radiometric capture (.jpg or .fff) from a FLIR thermal camera — screenshots and re-saved or chat-compressed images strip thermal data.",
+    whatToCheck: "What to check",
+    retryStand: "Retry in Stand mode",
     chooseAnother: "Choose another capture",
     lastResult: "Show the last result",
 
@@ -83,6 +85,13 @@ export const strings = defineStrings({
     snapshotSaved: (path: string) => `Snapshot saved to ${path}`,
     snapshotFailed: (msg: string) => `Could not save snapshot. ${msg}`,
     cameraSnapshot: "Camera snapshot",
+    mixedMethodsTitle: "Capture and reference were taken differently",
+    mixedMethodsCalCapture:
+      "This capture came from calibrated video, but the reference is a camera file. Their temperatures are not measured the same way, so expect a global shift or false findings. Retake the reference with Calibrated video, using the same locked scale.",
+    mixedMethodsCalReference:
+      "The reference came from calibrated video, but this capture is a camera file. Their temperatures are not measured the same way, so expect a global shift or false findings. Capture this board with Calibrated video too, using the reference's scale.",
+    forcedStand: "Aligned in Stand mode: calibrated video has no visible-light photo to match in Handheld mode.",
+    calibratedVideo: "Calibrated video",
     handheldMode: "Handheld mode",
     standMode: "Stand mode",
     nowInspect: (side: BoardSide) => `Now inspect the ${pick(side, "front", "back")}`,
@@ -134,6 +143,8 @@ export const strings = defineStrings({
     errInspect: "Не удалось сравнить этот снимок",
     errReference: "Не удалось сохранить этот эталон",
     errHint: "Используйте оригинальный неизменённый радиометрический снимок (.jpg или .fff) с тепловизора FLIR — скриншоты и пересохранённые или пересланные через мессенджеры файлы теряют тепловые данные.",
+    whatToCheck: "Что проверить",
+    retryStand: "Повторить в режиме «Штатив»",
     chooseAnother: "Выбрать другой снимок",
     lastResult: "Показать прошлый результат",
 
@@ -190,6 +201,13 @@ export const strings = defineStrings({
     snapshotSaved: (path: string) => `Снимок сохранён: ${path}`,
     snapshotFailed: (msg: string) => `Не удалось сохранить снимок. ${msg}`,
     cameraSnapshot: "Снимок с камеры",
+    mixedMethodsTitle: "Снимок и эталон сняты разными способами",
+    mixedMethodsCalCapture:
+      "Этот снимок получен из калиброванного видео, а эталон — файл камеры. Температуры у них измерены по-разному, поэтому возможен общий сдвиг или ложные отклонения. Переснимите эталон через «Калиброванное видео» с той же фиксированной шкалой.",
+    mixedMethodsCalReference:
+      "Эталон получен из калиброванного видео, а этот снимок — файл камеры. Температуры у них измерены по-разному, поэтому возможен общий сдвиг или ложные отклонения. Снимайте и эту плату через «Калиброванное видео» со шкалой эталона.",
+    forcedStand: "Совмещено в режиме «Штатив»: у калиброванного видео нет фото в видимом свете для режима «С рук».",
+    calibratedVideo: "Калиброванное видео",
     handheldMode: "Режим: с рук",
     standMode: "Режим: штатив",
     nowInspect: (side: BoardSide) => `Теперь проверить ${pick(side, "лицевую", "обратную")} сторону`,

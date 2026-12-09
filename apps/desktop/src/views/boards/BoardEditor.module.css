@@ -127,3 +127,16 @@
 .detailsBody { display: flex; flex-direction: column; gap: var(--s4); padding-top: var(--s3); }
 
 .deleteBtn { margin-right: auto; }
+
+/* A reference that could not be added, with steps to fix it */
+.refGuide {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid color-mix(in srgb, var(--hot) 45%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--hot) 7%, transparent);
+  overflow-wrap: anywhere;
+}
+.refGuideTitle { font-weight: 600; font-size: var(--fs-sm); }
+.refGuideSteps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--s1); font-size: var(--fs-sm); }

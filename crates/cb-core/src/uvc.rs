@@ -15,6 +15,10 @@ const DEFAULT_REFLECTED_TEMP_K: f32 = 293.15;
 const DEFAULT_ATMOSPHERIC_TEMP_K: f32 = 293.15;
 const DEFAULT_DISTANCE_M: f32 = 0.3;
 
+/// `CameraInfo` model string written into every calibrated UVC `.fff`. Captures carrying it have
+/// no visible-light image, so callers align them in `AlignmentMode::Fixed`.
+pub const UVC_CALIBRATED_CAMERA_MODEL: &str = "FLIR C5 (UVC Calibrated)";
+
 const MAX_UVC_FRAMES: usize = 16;
 const MAX_UVC_DIM: u32 = 4096;
 
@@ -313,7 +317,7 @@ pub fn build_calibrated_uvc_fff(
     }
 
     let fff_bytes =
-        encode_calibrated_fff_bytes(&temp_c, tw, th, "FLIR C5 (UVC Calibrated)")?;
+        encode_calibrated_fff_bytes(&temp_c, tw, th, UVC_CALIBRATED_CAMERA_MODEL)?;
     let denom = valid_bins.max(1) as f32;
     Ok(UvcCaptureOutput {
         fff_bytes,

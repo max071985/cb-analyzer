@@ -16,6 +16,7 @@
 
 .sm { width: 400px; }
 .md { width: 560px; }
+.lg { width: 1000px; }
 .full { width: calc(100vw - var(--s5) * 2); height: calc(100vh - var(--s5) * 2); }
 
 .frame { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }

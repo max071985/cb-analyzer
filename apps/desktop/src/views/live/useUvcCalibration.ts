@@ -1,6 +1,8 @@
 import { useCallback, useState } from "react";
 import { api } from "../../api";
+import type { UvcScale } from "../../captureMethods";
 import { captureVideoBurstB64, safeFileStem } from "../../snapshot";
+import type { ImportedCameraCapture } from "../../types";
 import { useToast } from "../../ui";
 import { useStrings } from "../../useStrings";
 import { strings } from "./strings";
@@ -8,6 +10,8 @@ import { strings } from "./strings";
 const PREF_TMIN = "cb-uvc-tmin";
 const PREF_TMAX = "cb-uvc-tmax";
 const PREF_MASK_HUD = "cb-uvc-mask-hud";
+/** Warn after a capture when more than this percentage of the picture hit an end of the scale. */
+const CLIP_WARN_PCT = 2;
 
 function readNum(key: string, fallback: number): number {
   try {
@@ -64,11 +68,22 @@ export function useUvcCalibration() {
 
   const validRange = Number.isFinite(tMin) && Number.isFinite(tMax) && tMax >= tMin + 0.5;
 
+  /** After a capture: say which end of the scale clipped and what to change. */
+  const warnClipping = useCallback(
+    (res: ImportedCameraCapture) => {
+      const hi = res.clipped_high_pct ?? 0;
+      const lo = res.clipped_low_pct ?? 0;
+      if (hi > CLIP_WARN_PCT) toast.show({ tone: "error", message: s.uvcClippedHigh(Math.round(hi), tMax) });
+      else if (lo > CLIP_WARN_PCT) toast.show({ tone: "error", message: s.uvcClippedLow(Math.round(lo), tMin) });
+    },
+    [toast, s, tMin, tMax],
+  );
+
   const captureAndImport = useCallback(
     async (
       video: HTMLVideoElement | null,
       stemBase: string,
-      onImport: (localPath: string) => void | Promise<void>,
+      onImport: (localPath: string, scale: UvcScale) => void | Promise<void>,
     ) => {
       if (!video || capturing) return;
       if (!validRange) {
@@ -86,7 +101,8 @@ export function useUvcCalibration() {
           safeFileStem(stemBase, "uvc"),
         );
         toast.show({ tone: "ok", message: s.uvcCalOk(res.file_name) });
-        await onImport(res.local_path);
+        warnClipping(res);
+        await onImport(res.local_path, { tMin, tMax });
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);
         toast.show({ tone: "error", message: s.uvcCalFailed(why) });
@@ -94,7 +110,7 @@ export function useUvcCalibration() {
         setCapturing(false);
       }
     },
-    [capturing, validRange, tMin, tMax, maskHud, toast, s],
+    [capturing, validRange, tMin, tMax, maskHud, toast, s, warnClipping],
   );
 
   const captureAndSave = useCallback(
@@ -112,6 +128,7 @@ export function useUvcCalibration() {
         const frames = await captureVideoBurstB64(video, 10, 115);
         const res = await api.captureCalibratedUvc(frames, tMin, tMax, maskHud, stem, outPath);
         toast.show({ tone: "ok", message: s.uvcCalSaved(res.local_path) });
+        warnClipping(res);
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);
         toast.show({ tone: "error", message: s.uvcCalFailed(why) });
@@ -119,7 +136,7 @@ export function useUvcCalibration() {
         setCapturing(false);
       }
     },
-    [capturing, validRange, tMin, tMax, maskHud, toast, s],
+    [capturing, validRange, tMin, tMax, maskHud, toast, s, warnClipping],
   );
 
   return {

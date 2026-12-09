@@ -131,3 +131,85 @@
   max-width: 48ch;
   text-align: left;
 }
+
+.steps {
+  margin: 0;
+  padding-left: 1.4em;
+  display: grid;
+  gap: var(--s1);
+  font-size: var(--fs-sm);
+}
+
+/* Calibrated video: setup steps beside the live checklist */
+/* Camera dialogs: the picture on the left, setup and live guidance beside it */
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--s4);
+}
+.splitMedia .stage {
+  height: auto;
+  min-height: 0;
+  aspect-ratio: 4 / 3;
+}
+@media (max-width: 900px) {
+  .split { grid-template-columns: minmax(0, 1fr); }
+}
+
+.checks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--s1);
+  font-size: var(--fs-sm);
+}
+
+.check {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: var(--s2);
+  align-items: start;
+}
+
+.checkIcon {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.check[data-tone="ok"] .checkIcon { color: var(--ok); }
+.check[data-tone="warn"] .checkIcon { color: var(--warn); }
+.check[data-tone="error"] .checkIcon { color: var(--hot); }
+.check[data-tone="error"] { font-weight: 500; }
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.linkBtn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* USB import: what to do when the camera's storage is not found */
+.helpList {
+  margin: 0;
+  padding-left: 1.4em;
+  display: grid;
+  gap: var(--s1);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}

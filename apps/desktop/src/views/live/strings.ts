@@ -62,7 +62,7 @@ export const strings = defineStrings({
     snapshotTitle: "Save camera snapshot",
     snapshotSaved: (path: string) => `Snapshot saved to ${path}`,
     snapshotFailed: (msg: string) => `Could not save snapshot. ${msg}`,
-    uvcNote: "USB/UVC camera snapshots are 8-bit visual photos saved to disk. For 16-bit radiometric measurements, use the camera's .jpg/.fff file.",
+    uvcNote: "USB/UVC camera snapshots are 8-bit visual photos saved to disk. For measurements, import the camera's radiometric .jpg below, or use Calibrated video.",
     cameraDialogTitle: "Camera snapshot",
     close: "Close",
 
@@ -70,7 +70,7 @@ export const strings = defineStrings({
     flirSection: "Radiometric FLIR storage (USB)",
     flirChecking: "Checking USB camera storage…",
     flirConnected: (name: string) => `${name} connected`,
-    flirDisconnected: "FLIR storage not detected over USB. Check the USB-C cable and make sure the camera is awake.",
+    flirDisconnected: "Camera storage not found over USB.",
     refreshCamera: "Refresh",
     autoImport: "Auto-import on shutter",
     autoImportHint: "Press the shutter button on the camera to import the full radiometric .jpg automatically.",
@@ -101,6 +101,66 @@ export const strings = defineStrings({
     uvcCalSaved: (path: string) => `Saved calibrated .fff to ${path}`,
     uvcCalFailed: (msg: string) => `Calibrated UVC capture failed. ${msg}`,
     uvcRangeInvalid: "Scale max must be at least 0.5 °C above scale min.",
+
+    // Calibrated video capture: its own capture method
+    calDialogTitle: "Calibrated video capture",
+    calSetupTitle: "On the FLIR C5, before capturing",
+    calStepMode: "Image mode: Thermal only (no MSX, no visual blend).",
+    calStepPalette: "Palette: Gray (White Hot).",
+    calStepMeasure: "Measurements: Off (no spot meters or boxes).",
+    calStepScale: "Lock the temperature scale and enter its min and max below, exactly as the camera shows them.",
+    calScaleTitle: "Locked temperature scale",
+    calScaleHelp: "Brightness is mapped linearly onto this range.",
+    calStandNote: "Averages 10 video frames into a radiometric .fff. Always inspected in Stand mode: keep the camera fixed over the board.",
+    calCaptureInspect: "Capture and inspect",
+    calCaptureReference: "Capture reference",
+
+    // Calibrated video: live checklist
+    chkTitle: "Checks",
+    chkReady: "Ready to capture",
+    chkBlocked: "Fix the red items first",
+    chkVideoOk: "Video from the camera is live.",
+    chkVideoOff: "No video. Press Start camera, or see the message on the picture.",
+    chkDeviceOk: (label: string) => `${label} is selected.`,
+    chkDeviceOther: (label: string) => `${label} does not look like the FLIR camera. Pick the FLIR C5 in the Camera list.`,
+    chkDeviceUnknown: "Make sure the FLIR C5 is the camera selected in the Camera list.",
+    chkLooking: "Checking the picture…",
+    chkColour: (pct: number) =>
+      `The picture is in colour (${pct} %). On the camera set Thermal only, palette Gray (White Hot), and Measurements Off.`,
+    chkGrayOk: "The picture is grayscale.",
+    chkFlat: "The picture is almost uniform. Wake the camera, close its menus, uncover the lens and point it at the board.",
+    chkClipHigh: (pct: number) =>
+      `${pct} % of the picture is pure white, hotter than the scale. Raise the locked maximum on the camera, then enter the same value here.`,
+    chkClipLow: (pct: number) =>
+      `${pct} % of the picture is pure black, colder than the scale. Lower the locked minimum on the camera, then enter the same value here.`,
+    chkClipOk: "The board is inside the scale.",
+    chkScaleOk: (min: number, max: number) => `Scale ${min}–${max} °C. It must match the camera's locked scale exactly.`,
+    chkRefNew: (min: number, max: number) =>
+      `This becomes the reference. Keep the camera locked at ${min}–${max} °C for every later capture of this side.`,
+    chkRefLoading: "Checking the reference…",
+    chkRefOtherMethod:
+      "The reference is a camera file, not calibrated video, so temperatures may not match. For reliable results, retake the reference with Calibrated video.",
+    chkRefScaleDiffers: (min: number, max: number) =>
+      `The reference was captured at ${min}–${max} °C. Lock the camera to that scale and enter it here.`,
+    chkRefScaleOk: "Same scale as the reference.",
+    chkRefScaleUnknown: "The reference is calibrated video: use the same locked scale it was taken with.",
+    useRefScale: "Use the reference scale",
+    uvcClippedHigh: (pct: number, max: number) =>
+      `${pct} % of the capture read at or above ${max} °C, so hot spots are cut off. Raise the scale maximum on the camera and here, then capture again.`,
+    uvcClippedLow: (pct: number, min: number) =>
+      `${pct} % of the capture read at or below ${min} °C, so cold areas are cut off. Lower the scale minimum on the camera and here, then capture again.`,
+
+    // Camera snapshot: USB storage guidance
+    usbHelpTitle: "To import from the camera over USB:",
+    usbStepCable: "Use a USB-C data cable (some cables only charge) plugged straight into the PC, not an unpowered hub.",
+    usbStepAwake: "Turn the camera on and wake it: a sleeping camera disappears from USB.",
+    usbStepApps: "Close FLIR software, the Windows Photos importer or anything else that may be holding the camera.",
+    usbStepExplorer: "Check that the camera shows up in File Explorer under This PC. This panel checks again every 3 seconds.",
+    usbNotFlir: (name: string) =>
+      `${name} is connected over USB, but it is not a FLIR camera. Connect the FLIR C5, or unplug the other device.`,
+    usbNoCaptures: "The camera is connected but has no .jpg captures yet. Press the shutter on the camera to take one.",
+    usbAutoOff: "Auto-import is off: after pressing the shutter, click Import latest.",
+    usbSeparate: "The live video and the camera's storage are separate USB connections: one can work while the other does not.",
   },
   ru: {
     locked: "Совмещено. Нажмите спуск.",
@@ -159,14 +219,14 @@ export const strings = defineStrings({
     snapshotTitle: "Сохранить снимок с камеры",
     snapshotSaved: (path: string) => `Снимок сохранён: ${path}`,
     snapshotFailed: (msg: string) => `Не удалось сохранить снимок. ${msg}`,
-    uvcNote: "Снимки с USB/UVC-камеры — это 8-битные визуальные фото на диск. Для 16-битных радиометрических измерений используйте файл .jpg/.fff с камеры.",
+    uvcNote: "Снимки с USB/UVC-камеры — это 8-битные визуальные фото на диск. Для измерений импортируйте ниже радиометрический .jpg с камеры или используйте «Калиброванное видео».",
     cameraDialogTitle: "Снимок с камеры",
     close: "Закрыть",
 
     flirSection: "Радиометрическая память FLIR (USB)",
     flirChecking: "Поиск памяти камеры по USB…",
     flirConnected: (name: string) => `Подключено: ${name}`,
-    flirDisconnected: "Память FLIR по USB не найдена. Проверьте кабель USB-C и убедитесь, что камера включена.",
+    flirDisconnected: "Память камеры по USB не найдена.",
     refreshCamera: "Обновить",
     autoImport: "Автоимпорт по кнопке спуска",
     autoImportHint: "Нажмите спуск на камере, чтобы автоматически импортировать полный радиометрический .jpg.",
@@ -196,5 +256,62 @@ export const strings = defineStrings({
     uvcCalSaved: (path: string) => `Калиброванный .fff сохранён: ${path}`,
     uvcCalFailed: (msg: string) => `Ошибка UVC-захвата. ${msg}`,
     uvcRangeInvalid: "Максимум шкалы должен быть минимум на 0,5 °C выше минимума.",
+
+    calDialogTitle: "Калиброванный захват видео",
+    calSetupTitle: "На FLIR C5 перед захватом",
+    calStepMode: "Режим изображения: Только ИК (без MSX и смешения с видимым).",
+    calStepPalette: "Палитра: Серая (White Hot).",
+    calStepMeasure: "Замеры: Выкл. (без точек и рамок).",
+    calStepScale: "Зафиксируйте шкалу температур и введите ниже её минимум и максимум точно как на камере.",
+    calScaleTitle: "Фиксированная шкала температур",
+    calScaleHelp: "Яркость линейно переводится в этот диапазон.",
+    calStandNote: "Усредняет 10 кадров видео в радиометрический .fff. Проверка всегда идёт в режиме «Штатив»: камера должна быть неподвижна над платой.",
+    calCaptureInspect: "Снять и проверить",
+    calCaptureReference: "Снять эталон",
+
+    chkTitle: "Проверки",
+    chkReady: "Можно снимать",
+    chkBlocked: "Сначала исправьте пункты, отмеченные красным",
+    chkVideoOk: "Видео с камеры идёт.",
+    chkVideoOff: "Нет видео. Нажмите «Запустить камеру» или прочтите сообщение на изображении.",
+    chkDeviceOk: (label: string) => `Выбрана камера ${label}.`,
+    chkDeviceOther: (label: string) => `${label} не похожа на камеру FLIR. Выберите FLIR C5 в списке «Камера».`,
+    chkDeviceUnknown: "Убедитесь, что в списке «Камера» выбрана FLIR C5.",
+    chkLooking: "Проверяю изображение…",
+    chkColour: (pct: number) =>
+      `Изображение цветное (${pct} %). На камере установите «Только ИК», палитру «Серая (White Hot)» и выключите замеры.`,
+    chkGrayOk: "Изображение серое.",
+    chkFlat: "Изображение почти однородное. Разбудите камеру, закройте её меню, откройте объектив и наведите на плату.",
+    chkClipHigh: (pct: number) =>
+      `${pct} % изображения чисто белые — горячее шкалы. Поднимите максимум зафиксированной шкалы на камере и введите то же значение здесь.`,
+    chkClipLow: (pct: number) =>
+      `${pct} % изображения чисто чёрные — холоднее шкалы. Опустите минимум зафиксированной шкалы на камере и введите то же значение здесь.`,
+    chkClipOk: "Плата укладывается в шкалу.",
+    chkScaleOk: (min: number, max: number) => `Шкала ${min}–${max} °C. Она должна точно совпадать с зафиксированной шкалой камеры.`,
+    chkRefNew: (min: number, max: number) =>
+      `Этот снимок станет эталоном. Для всех следующих снимков этой стороны держите шкалу камеры на ${min}–${max} °C.`,
+    chkRefLoading: "Проверяю эталон…",
+    chkRefOtherMethod:
+      "Эталон — файл камеры, а не калиброванное видео, поэтому температуры могут не совпасть. Для надёжного результата переснимите эталон через «Калиброванное видео».",
+    chkRefScaleDiffers: (min: number, max: number) =>
+      `Эталон снят со шкалой ${min}–${max} °C. Зафиксируйте эту шкалу на камере и введите её здесь.`,
+    chkRefScaleOk: "Шкала совпадает с эталоном.",
+    chkRefScaleUnknown: "Эталон снят через калиброванное видео: используйте ту же зафиксированную шкалу, что и при его съёмке.",
+    useRefScale: "Взять шкалу эталона",
+    uvcClippedHigh: (pct: number, max: number) =>
+      `${pct} % снимка на уровне ${max} °C или выше — горячие точки обрезаны. Поднимите максимум шкалы на камере и здесь и снимите заново.`,
+    uvcClippedLow: (pct: number, min: number) =>
+      `${pct} % снимка на уровне ${min} °C или ниже — холодные зоны обрезаны. Опустите минимум шкалы на камере и здесь и снимите заново.`,
+
+    usbHelpTitle: "Чтобы импортировать с камеры по USB:",
+    usbStepCable: "Используйте кабель USB-C с передачей данных (некоторые только заряжают), подключённый прямо к ПК, а не к хабу без питания.",
+    usbStepAwake: "Включите и разбудите камеру: в спящем режиме она пропадает из USB.",
+    usbStepApps: "Закройте программы FLIR, импорт «Фотографии» Windows и всё, что может занимать камеру.",
+    usbStepExplorer: "Проверьте, что камера видна в Проводнике в разделе «Этот компьютер». Панель проверяет заново каждые 3 секунды.",
+    usbNotFlir: (name: string) =>
+      `По USB подключено устройство ${name}, но это не камера FLIR. Подключите FLIR C5 или отключите другое устройство.`,
+    usbNoCaptures: "Камера подключена, но снимков .jpg на ней пока нет. Нажмите спуск на камере, чтобы сделать снимок.",
+    usbAutoOff: "Автоимпорт выключен: после нажатия спуска нажмите «Импорт последнего».",
+    usbSeparate: "Живое видео и память камеры — разные USB-подключения: одно может работать, когда другое нет.",
   },
 });
