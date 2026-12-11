@@ -12,7 +12,7 @@ pub mod render;
 pub mod uvc;
 
 pub use align::{
-    AlignmentQuality, AlignmentResult, LiveAlignmentScore, align_to_golden,
+    AlignmentQuality, AlignmentResult, LiveAlignmentScore, align_to_golden, align_to_golden_with,
     align_with_manual_points, cap_dimensions, score_live_frame,
 };
 pub use analyze::{

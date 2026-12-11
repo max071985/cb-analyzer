@@ -57,8 +57,20 @@ pub fn align_to_golden(
     profile: &BoardProfile,
     mode_override: Option<AlignmentMode>,
 ) -> Result<AlignmentResult, CoreError> {
+    align_to_golden_with(golden, uut, profile, mode_override, false)
+}
+
+/// [`align_to_golden`], optionally going ahead with a capture that is a poor match for the
+/// reference (see [`POOR_MATCH`]) after the user has been warned and chose to proceed.
+pub fn align_to_golden_with(
+    golden: &ThermalFrame,
+    uut: &ThermalFrame,
+    profile: &BoardProfile,
+    mode_override: Option<AlignmentMode>,
+    allow_poor_match: bool,
+) -> Result<AlignmentResult, CoreError> {
     let mode = mode_override.unwrap_or(profile.alignment_mode);
-    match try_sift_homography(golden, uut, mode) {
+    match try_sift_homography(golden, uut, mode, allow_poor_match) {
         Ok((mut quality, h_rgb)) => {
             // Map H_rgb into thermal pixel space via FLIR PiP affine matrices
             let m_t2v_gold = build_t2v_matrix(golden, profile.parallax_offset);
@@ -225,6 +237,7 @@ fn try_sift_homography(
     golden: &ThermalFrame,
     uut: &ThermalFrame,
     mode: AlignmentMode,
+    allow_poor_match: bool,
 ) -> Result<(AlignmentQuality, [[f64; 3]; 3]), CoreError> {
 
     let g_gray_full =
@@ -289,6 +302,26 @@ fn try_sift_homography(
     let inlier_ratio = inliers as f32 / raw_matches.max(1) as f32;
     let mean_reproj_err_px = compute_mean_reproj_err(&inlier_matches, &h_work);
 
+    // A capture of another board or the other side still yields *some* homography, but one that
+    // would stretch the capture out of shape. Refuse it instead of comparing against it.
+    let distortion = homography_distortion(&h_work, u_gray.width() as f64, u_gray.height() as f64);
+    let poor_match = is_poor_match(inliers, distortion);
+    if poor_match && !allow_poor_match {
+        let points = if inliers < POOR_MATCH_MIN_INLIERS {
+            format!("only {inliers} matching points")
+        } else {
+            format!("{inliers} matching points")
+        };
+        let shape = if !distortion.is_finite() {
+            "the capture would be folded or mirrored".to_string()
+        } else if distortion > POOR_MATCH_MAX_DISTORTION {
+            format!("the capture would be stretched {distortion:.1}x out of shape")
+        } else {
+            format!("distortion {distortion:.1}x")
+        };
+        return Err(CoreError::AlignmentFailed(format!("{POOR_MATCH}: {points}, {shape}")));
+    }
+
     let (scale_factor, rotation_deg, center_shift_px, dx, dy) = homography_diagnostics(
         &h_work,
         u_gray.width() as f64,
@@ -306,7 +339,7 @@ fn try_sift_homography(
     ];
     let h_rgb = mat3_mul(&s_g_inv, &mat3_mul(&h_work, &s_u));
 
-    let (passed, confidence_score, guidance) = evaluate_quality(
+    let (mut passed, confidence_score, mut guidance) = evaluate_quality(
         mode,
         inliers,
         inlier_ratio,
@@ -317,6 +350,13 @@ fn try_sift_homography(
         dx,
         dy,
     );
+    if poor_match {
+        if passed {
+            guidance.clear();
+        }
+        passed = false;
+        guidance.insert(0, "Poor match with the reference: compared anyway at the user's request".into());
+    }
 
     let quality = AlignmentQuality {
         mode,
@@ -483,6 +523,64 @@ fn homography_diagnostics(
     };
     let shift = (dx * dx + dy * dy).sqrt();
     (scale, rot_deg, shift, dx, dy)
+}
+
+/// Stable phrase of the error for a capture that does not match the reference; the desktop app
+/// recognises it to explain the likely cause (wrong side or wrong board profile).
+pub const POOR_MATCH: &str = "poor match with the reference";
+
+/// Measured on the sample captures: the same side of a board, handheld, gives at least 13 inliers
+/// and a distortion of at most ~1.8; the other side gives at most 9 inliers, and usually a
+/// distortion far above 2.5 or a folded warp.
+const POOR_MATCH_MIN_INLIERS: usize = 10;
+const POOR_MATCH_MAX_DISTORTION: f32 = 2.5;
+
+fn is_poor_match(inliers: usize, distortion: f32) -> bool {
+    inliers < POOR_MATCH_MIN_INLIERS || !distortion.is_finite() || distortion > POOR_MATCH_MAX_DISTORTION
+}
+
+/// How far `h` bends a `w`x`h_px` source rectangle out of shape, ignoring uniform scale, rotation
+/// and shift. Pixels are square in both images, so a flat board seen again is close to a similarity
+/// (1.0); a tilted shot adds a little perspective. The result is the worst local stretch: the ratio
+/// of the strongest to the weakest direction of the local Jacobian at the centre and corners, or how
+/// unevenly the area scales across the frame, whichever is larger. `INFINITY` when the rectangle
+/// folds, is mirrored or passes through the line at infinity.
+pub(crate) fn homography_distortion(h: &[[f64; 3]; 3], w: f64, h_px: f64) -> f32 {
+    let pts = [(0.5 * w, 0.5 * h_px), (0.0, 0.0), (w, 0.0), (w, h_px), (0.0, h_px)];
+    let w0 = h[2][0] * pts[0].0 + h[2][1] * pts[0].1 + h[2][2];
+    if w0.abs() < 1e-12 {
+        return f32::INFINITY;
+    }
+    let mut worst_aniso = 1.0f64;
+    let (mut min_det, mut max_det) = (f64::INFINITY, 0.0f64);
+    for &(x, y) in &pts {
+        let wd = h[2][0] * x + h[2][1] * y + h[2][2];
+        // every point must stay on the same side of the horizon as the centre
+        if wd * w0.signum() <= 1e-12 {
+            return f32::INFINITY;
+        }
+        let u = (h[0][0] * x + h[0][1] * y + h[0][2]) / wd;
+        let v = (h[1][0] * x + h[1][1] * y + h[1][2]) / wd;
+        let a = (h[0][0] - u * h[2][0]) / wd;
+        let b = (h[0][1] - u * h[2][1]) / wd;
+        let c = (h[1][0] - v * h[2][0]) / wd;
+        let d = (h[1][1] - v * h[2][1]) / wd;
+        let det = a * d - b * c;
+        if !det.is_finite() || det <= 1e-12 {
+            return f32::INFINITY;
+        }
+        // singular values of [[a, b], [c, d]]
+        let s = a * a + b * b + c * c + d * d;
+        let disc = (s * s - 4.0 * det * det).max(0.0).sqrt();
+        let s1 = ((s + disc) * 0.5).sqrt();
+        let s2 = ((s - disc) * 0.5).max(1e-24).sqrt();
+        worst_aniso = worst_aniso.max(s1 / s2);
+        min_det = min_det.min(det);
+        max_det = max_det.max(det);
+    }
+    let uneven = (max_det / min_det).sqrt();
+    let out = worst_aniso.max(uneven);
+    if out.is_finite() { out as f32 } else { f32::INFINITY }
 }
 
 #[allow(clippy::too_many_arguments)]

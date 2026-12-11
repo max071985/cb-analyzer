@@ -1,4 +1,4 @@
-import { Button, Kbd, Segmented, Spinner } from "../../ui";
+import { Button, Dialog, Kbd, Segmented, Spinner } from "../../ui";
 import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
 import type { AlignmentMode, BoardSide } from "../../types";
@@ -155,9 +155,13 @@ export interface ErrorStateProps {
   onBack?: () => void;
   /** Present when the same file can be run again in Stand mode. */
   onRetryStand?: () => void;
+  /** Take the next capture with the camera instead of choosing a file. */
+  onOpenCamera?: () => void;
+  /** Opens the calibrated video capture method. */
+  onCalibrated?: () => void;
 }
 
-export function ErrorState({ kind, message, guide, onChoose, onBack, onRetryStand }: ErrorStateProps) {
+export function ErrorState({ kind, message, guide, onChoose, onBack, onRetryStand, onOpenCamera, onCalibrated }: ErrorStateProps) {
   const s = useStrings(strings);
   const specific = guide.id !== "other";
   return (
@@ -189,6 +193,62 @@ export function ErrorState({ kind, message, guide, onChoose, onBack, onRetryStan
         </Button>
         {onBack && <Button onClick={onBack}>{s.lastResult}</Button>}
       </div>
+      {(onOpenCamera || onCalibrated) && (
+        <div className={styles.quiet}>
+          {onOpenCamera && (
+            <Button variant="ghost" size="sm" icon="camera" onClick={onOpenCamera}>
+              {s.cameraSnapshot}
+            </Button>
+          )}
+          {onCalibrated && (
+            <Button variant="ghost" size="sm" icon="camera" onClick={onCalibrated}>
+              {s.calibratedVideo}
+            </Button>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+export interface PoorMatchDialogProps {
+  guide: CaptureGuide;
+  message: string;
+  /** Compare it anyway. */
+  onProceed: () => void;
+  /** Drop the capture and go back to the view from before it. */
+  onCancel: () => void;
+}
+
+/** Warns that a capture hardly matches the reference (wrong side or board profile, most likely)
+ *  and lets the user compare it anyway or drop it. */
+export function PoorMatchDialog({ guide, message, onProceed, onCancel }: PoorMatchDialogProps) {
+  const s = useStrings(strings);
+  return (
+    <Dialog
+      title={guide.title}
+      size="sm"
+      onClose={onCancel}
+      footer={
+        <>
+          <Button data-autofocus onClick={onCancel}>
+            {s.poorMatchCancel}
+          </Button>
+          <Button variant="primary" onClick={onProceed} data-testid="poor-match-proceed">
+            {s.poorMatchProceed}
+          </Button>
+        </>
+      }
+    >
+      <div role="alert" data-testid="poor-match">
+        <ol className={styles.steps} aria-label={s.whatToCheck}>
+          {guide.steps.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ol>
+        <p className={styles.body}>{s.poorMatchConsequence}</p>
+        <p className={styles.raw}>{message}</p>
+      </div>
+    </Dialog>
   );
 }

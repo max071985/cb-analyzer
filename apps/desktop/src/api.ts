@@ -36,13 +36,16 @@ export const api = {
     profileId: string,
     side: BoardSide,
     mode: AlignmentMode,
-    filePath: string
+    filePath: string,
+    /** The user was warned this capture is a poor match for the reference and chose to proceed. */
+    allowPoorMatch = false
   ) =>
     invoke<InspectionPayload>("run_inspection_from_path", {
       profileId,
       side,
       mode,
       filePath,
+      allowPoorMatch,
     }),
   runManualAlignment: (
     profileId: string,

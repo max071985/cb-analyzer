@@ -22,6 +22,8 @@ export interface CaptureError {
   path?: string;
   /** Camera mode the failed attempt used. */
   mode?: AlignmentMode;
+  /** Aim was open when the capture came in; going back reopens it. */
+  fromLive?: boolean;
 }
 export type DragKind = "capture" | "reference" | "board" | "theme" | "unsupported";
 
@@ -258,7 +260,13 @@ export class SessionStore {
   };
 
   // ---- inspections (serialised) ----------------------------------------------------------
-  private enqueue(id: string, side: BoardSide, kind: BusyKind, run: () => Promise<void>, ctx?: { path: string; mode: AlignmentMode }) {
+  private enqueue(
+    id: string,
+    side: BoardSide,
+    kind: BusyKind,
+    run: () => Promise<void>,
+    ctx?: { path: string; mode: AlignmentMode; fromLive?: boolean },
+  ) {
     const key = resultKey(id, side);
     const { [key]: _e, ...errors } = this.state.errors;
     this.set((s) => ({
@@ -276,7 +284,7 @@ export class SessionStore {
             // a failed hand alignment must not wipe the result on screen
             this.toast({ message: this.env.s.manualFailed(message), tone: "error" });
           } else {
-            this.set((s) => ({ errors: { ...s.errors, [key]: { kind, message, path: ctx?.path, mode: ctx?.mode } } }));
+            this.set((s) => ({ errors: { ...s.errors, [key]: { kind, message, path: ctx?.path, mode: ctx?.mode, fromLive: ctx?.fromLive } } }));
           }
         }
       } finally {
@@ -290,10 +298,34 @@ export class SessionStore {
     });
   }
 
+  /** Back to the start screen for the current board and side: leaves Aim and clears the result
+   *  or error on screen (past inspections stay in the history). */
+  goHome = () => {
+    const rec = this.current;
+    if (this.state.live) this.set({ live: false });
+    if (rec) this.dropResult(rec.profile.id, this.state.side);
+  };
+
   /** Leaves the error state for the result that was there before. */
   dismissError = (id: string, side: BoardSide) => {
     const { [resultKey(id, side)]: _e, ...errors } = this.state.errors;
     this.set({ errors });
+  };
+
+  /** Drops a capture flagged as a poor match and returns to the view from before it: the earlier
+   *  result, the start screen, or Aim if the capture came from there. */
+  cancelPoorMatch = (id: string, side: BoardSide) => {
+    const key = resultKey(id, side);
+    const err = this.state.errors[key];
+    this.dismissError(id, side);
+    if (err?.fromLive && this.state.boardId === id && this.state.side === side && !this.state.pending[key]) this.setLive(true);
+  };
+
+  /** The capture was flagged as a poor match for the reference and the user chose to go ahead. */
+  proceedPoorMatch = (id: string, side: BoardSide) => {
+    const err = this.state.errors[resultKey(id, side)];
+    if (!err?.path || this.state.boardId !== id || this.state.side !== side) return;
+    this.inspectPath(err.path, { mode: err.mode, allowPoorMatch: true });
   };
 
   private fileResult(res: InspectionPayload, fallbackId: string, fallbackSide: BoardSide) {
@@ -339,7 +371,7 @@ export class SessionStore {
    * switches calibrated video captures to Stand). `opts.scale` is the locked scale of a calibrated
    * video capture, remembered when it becomes the reference.
    */
-  inspectPath = (path: string, opts?: { mode?: AlignmentMode; scale?: UvcScale }) => {
+  inspectPath = (path: string, opts?: { mode?: AlignmentMode; scale?: UvcScale; allowPoorMatch?: boolean }) => {
     const rec = this.current;
     if (!rec) {
       this.toast({ message: this.env.s.addBoardFirst, tone: "error" });
@@ -348,9 +380,11 @@ export class SessionStore {
     const side = this.state.side;
     const mode = opts?.mode ?? this.state.mode;
     const id = rec.profile.id;
-    if (this.state.live) this.set({ live: false });
-    const inspect = async () => this.fileResult(await api.runInspectionFromPath(id, side, mode, path), id, side);
-    const ctx = { path, mode };
+    const fromLive = this.state.live;
+    if (fromLive) this.set({ live: false });
+    const inspect = async () =>
+      this.fileResult(await api.runInspectionFromPath(id, side, mode, path, opts?.allowPoorMatch), id, side);
+    const ctx = { path, mode, fromLive };
     if (hasReference(rec, side)) {
       this.enqueue(id, side, "inspect", inspect, ctx);
       return;

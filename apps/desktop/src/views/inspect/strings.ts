@@ -31,6 +31,9 @@ export const strings = defineStrings({
     errHint: "Use an original unmodified radiometric capture (.jpg or .fff) from a FLIR thermal camera — screenshots and re-saved or chat-compressed images strip thermal data.",
     whatToCheck: "What to check",
     retryStand: "Retry in Stand mode",
+    poorMatchConsequence: "Proceeding compares it anyway: the result may be distorted and show hot or cold spots that are not real.",
+    poorMatchProceed: "I understand, proceed",
+    poorMatchCancel: "Cancel",
     chooseAnother: "Choose another capture",
     lastResult: "Show the last result",
 
@@ -145,6 +148,9 @@ export const strings = defineStrings({
     errHint: "Используйте оригинальный неизменённый радиометрический снимок (.jpg или .fff) с тепловизора FLIR — скриншоты и пересохранённые или пересланные через мессенджеры файлы теряют тепловые данные.",
     whatToCheck: "Что проверить",
     retryStand: "Повторить в режиме «Штатив»",
+    poorMatchConsequence: "Если продолжить, снимок всё равно будет сравнён: результат может быть искажён и показать горячие или холодные зоны, которых нет.",
+    poorMatchProceed: "Понятно, продолжить",
+    poorMatchCancel: "Отмена",
     chooseAnother: "Выбрать другой снимок",
     lastResult: "Показать прошлый результат",
 

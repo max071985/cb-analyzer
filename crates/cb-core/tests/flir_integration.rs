@@ -576,3 +576,35 @@ fn rejects_oversized_png_bomb_and_invalid_profiles() {
     p_tol.thresholds.spatial_tolerance_px = 100;
     assert!(matches!(p_tol.validate(), Err(CoreError::InvalidProfile(_))));
 }
+
+#[test]
+fn other_side_capture_is_refused_as_poor_match_instead_of_stretched() {
+    let profile = BoardProfile::default();
+    // Golden back (0026) against front captures, and golden front (0024) against a back capture.
+    for (g_name, u_name) in [("FLIR0026.jpg", "FLIR0028.jpg"), ("FLIR0024.jpg", "FLIR0035.jpg"), ("FLIR0034.jpg", "FLIR0033.jpg")] {
+        let g = FlirRjpegSource::new(raw_path(g_name)).capture().unwrap();
+        let u = FlirRjpegSource::new(raw_path(u_name)).capture().unwrap();
+        match align_to_golden(&g, &u, &profile, Some(AlignmentMode::Handheld)) {
+            Err(CoreError::AlignmentFailed(m)) => {
+                assert!(m.contains(cb_core::align::POOR_MATCH), "{u_name} vs {g_name}: {m}")
+            }
+            Err(e) => panic!("{u_name} vs {g_name}: unexpected error {e}"),
+            Ok(a) => panic!("{u_name} vs {g_name} was accepted: {:?}", a.quality),
+        }
+    }
+    // After the warning the user may proceed: it is compared, flagged as not passed.
+    let g = FlirRjpegSource::new(raw_path("FLIR0026.jpg")).capture().unwrap();
+    let u = FlirRjpegSource::new(raw_path("FLIR0028.jpg")).capture().unwrap();
+    let forced = cb_core::align_to_golden_with(&g, &u, &profile, Some(AlignmentMode::Handheld), true)
+        .expect("proceeding with a poor match still compares");
+    assert!(!forced.quality.passed);
+    assert!(forced.quality.guidance[0].starts_with("Poor match"), "{:?}", forced.quality.guidance);
+
+    // The same side, handheld, a little tilted: still accepted.
+    for (g_name, u_name) in [("FLIR0026.jpg", "FLIR0031.jpg"), ("FLIR0030.jpg", "FLIR0035.jpg"), ("FLIR0034.jpg", "FLIR0030.jpg")] {
+        let g = FlirRjpegSource::new(raw_path(g_name)).capture().unwrap();
+        let u = FlirRjpegSource::new(raw_path(u_name)).capture().unwrap();
+        align_to_golden(&g, &u, &profile, Some(AlignmentMode::Handheld))
+            .unwrap_or_else(|e| panic!("{u_name} vs {g_name} refused: {e}"));
+    }
+}
