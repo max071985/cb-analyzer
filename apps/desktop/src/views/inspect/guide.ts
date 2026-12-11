@@ -10,6 +10,7 @@ export type GuideId =
   | "damaged"
   | "tooLarge"
   | "unreadable"
+  | "poorMatch"
   | "alignment"
   | "other";
 
@@ -60,6 +61,8 @@ export function classifyCaptureError(message: string): GuideId {
   ) {
     return "unreadable";
   }
+  // Before "alignment": its message starts with "alignment failed:" too (`cb_core::align::POOR_MATCH`).
+  if (m.includes("poor match with the reference")) return "poorMatch";
   if (
     m.includes("alignment failed") ||
     m.includes("insufficient sift") ||
@@ -130,6 +133,14 @@ const TEXT: Record<Locale, Record<GuideId, Text>> = {
         "Choose the file again.",
       ],
     },
+    poorMatch: {
+      title: "Poor match: this capture does not look like the reference",
+      steps: [
+        "Check the Front / Back switch at the top: it must be set to the side of the board you photographed.",
+        "Check the board profile selected at the top left is the board you photographed. Each board and side has its own reference.",
+        "If both are right, retake the shot with the whole board in the frame, from about the same distance and angle as the reference. Aim helps line it up.",
+      ],
+    },
     alignment: {
       title: "The capture could not be lined up with the reference",
       steps: [
@@ -197,6 +208,14 @@ const TEXT: Record<Locale, Record<GuideId, Text>> = {
         "Возможно, после выбора его переместили, переименовали или удалили.",
         "Возможно, его держит открытым другая программа: закройте её и повторите.",
         "Выберите файл ещё раз.",
+      ],
+    },
+    poorMatch: {
+      title: "Плохое совпадение: снимок не похож на эталон",
+      steps: [
+        "Проверьте переключатель «Лицевая / Обратная» вверху: он должен стоять на той стороне платы, которую вы сняли.",
+        "Проверьте, что вверху слева выбран профиль именно той платы, которую вы сняли. У каждой платы и стороны свой эталон.",
+        "Если всё верно, переснимите плату целиком, примерно с того же расстояния и под тем же углом, что и эталон. «Наведение» поможет совместить камеру.",
       ],
     },
     alignment: {

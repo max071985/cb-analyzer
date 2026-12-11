@@ -8,7 +8,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use cb_core::flir::{decode_flir_rjpeg_bytes, read_capture_file};
 use cb_core::{
     AlignmentMode, AlignmentResult, AnalysisReport, BoardProfile, BoardSide, LiveAlignmentScore,
-    ThermalFrame, ThroughBoardMatch, UvcCalibrationConfig, align_to_golden,
+    ThermalFrame, ThroughBoardMatch, UvcCalibrationConfig, align_to_golden_with,
     align_with_manual_points, analyze_aligned_board, build_calibrated_uvc_fff, cap_dimensions,
     correlate_front_back, encode_rgb_png_bytes, encode_rgba_png_bytes, recommended_render_scale,
     render_delta_image, render_edge_wireframe_rgba, render_heat_blend_rgb, render_thermal_image,
@@ -354,8 +354,10 @@ pub fn compute_inspection(
     profile: &BoardProfile,
     side: BoardSide,
     mode: AlignmentMode,
+    allow_poor_match: bool,
 ) -> Result<(AlignmentResult, AnalysisReport), String> {
-    let aligned = align_to_golden(golden, uut, profile, Some(mode)).map_err(err_text)?;
+    let aligned =
+        align_to_golden_with(golden, uut, profile, Some(mode), allow_poor_match).map_err(err_text)?;
     let report = analyze_aligned_board(
         golden,
         &uut.source_name,
@@ -441,6 +443,8 @@ fn run_inspection_from_path(
     side: BoardSide,
     mode: AlignmentMode,
     file_path: String,
+    // The user saw the poor-match warning for this file and chose to proceed.
+    allow_poor_match: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<InspectionPayload, String> {
     let uut_bytes = read_capture_file(Path::new(&file_path)).map_err(err_text)?;
@@ -459,7 +463,14 @@ fn run_inspection_from_path(
             .map_err(err_text)?,
     );
     let used = effective_mode(&golden, &uut, mode);
-    let (aligned, report) = compute_inspection(&golden, &uut, &profile, side, used)?;
+    let (aligned, report) = compute_inspection(
+        &golden,
+        &uut,
+        &profile,
+        side,
+        used,
+        allow_poor_match.unwrap_or(false),
+    )?;
 
     lock(&state.store)
         .save_inspection(&profile_id, side, used, &uut_bytes, &report)

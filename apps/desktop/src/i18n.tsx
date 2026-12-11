@@ -43,6 +43,9 @@ export function formatGuidance(lines: string[], locale: Locale): string[] {
   if (locale === "en") return lines;
   return lines.map((line) => {
     if (line === "Alignment locked") return "Совмещение зафиксировано";
+    if (line.startsWith("Poor match with the reference")) {
+      return "Плохое совпадение с эталоном: сравнено по просьбе пользователя";
+    }
     if (line === "Manual 4-point alignment applied") {
       return "Применена ручная привязка по 4 точкам";
     }

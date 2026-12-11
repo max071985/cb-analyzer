@@ -3,6 +3,7 @@ import type { ReactNode, SVGProps } from "react";
 const PATHS = {
   "chevron-down": <path d="M6 9.5l6 6 6-6" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  home: <path d="M3.5 11L12 4l8.5 7M6 9v10a1 1 0 0 0 1 1h3.5v-5.5h3V20H17a1 1 0 0 0 1-1V9" />,
   gear: (
     <>
       <circle cx="12" cy="12" r="3" />

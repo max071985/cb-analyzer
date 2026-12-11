@@ -12,7 +12,7 @@ import { captureGuide } from "./guide";
 import { ManualAlign } from "./ManualAlign";
 import { Panel } from "./Panel";
 import { LAYERS, ResultViewer, type Layer, type ResultViewerHandle } from "./ResultViewer";
-import { Busy, BusyChip, ErrorState, NoBoards, NeedReference, Ready } from "./StageStates";
+import { Busy, BusyChip, ErrorState, NoBoards, NeedReference, PoorMatchDialog, Ready } from "./StageStates";
 import { strings } from "./strings";
 import styles from "./InspectScreen.module.css";
 
@@ -156,17 +156,37 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
   const warming = !!st.warm;
   const watching = !!st.watchDir;
 
-  if (error && !pending) {
+  const guide = error ? captureGuide(error.message, locale, { mode: error.mode, hasPath: !!error.path }) : null;
+  // A poor match is a warning over the view from before the capture, not an error screen.
+  const poorMatch = !!error && !pending && guide?.id === "poorMatch";
+  const overlays = (
+    <>
+      {cameraDialog}
+      {poorMatch && error && guide && (
+        <PoorMatchDialog
+          guide={guide}
+          message={error.message}
+          onProceed={() => store.proceedPoorMatch(id, side)}
+          onCancel={() => store.cancelPoorMatch(id, side)}
+        />
+      )}
+    </>
+  );
+
+  if (error && guide && !pending && !poorMatch) {
     return (
       <div className={styles.screen}>
         <ErrorState
           kind={error.kind}
           message={error.message}
-          guide={captureGuide(error.message, locale, { mode: error.mode, hasPath: !!error.path })}
+          guide={guide}
           onChoose={choose}
           onBack={payload ? () => store.dismissError(id, side) : undefined}
           onRetryStand={() => store.retryInStand(id, side)}
+          onOpenCamera={openSnapshot}
+          onCalibrated={openCalibrated}
         />
+        {overlays}
       </div>
     );
   }
@@ -174,7 +194,7 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
     return (
       <div className={styles.screen}>
         <NeedReference side={side} onChoose={choose} onOpenCamera={openSnapshot} onCalibrated={openCalibrated} />
-        {cameraDialog}
+        {overlays}
       </div>
     );
   }
@@ -183,6 +203,7 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
       return (
         <div className={styles.screen}>
           <Busy kind={pending.kind} />
+          {overlays}
         </div>
       );
     }
@@ -201,7 +222,7 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
           onOpenCamera={openSnapshot}
           onCalibrated={openCalibrated}
         />
-        {cameraDialog}
+        {overlays}
       </div>
     );
   }
@@ -273,7 +294,7 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
           }}
         />
       )}
-      {cameraDialog}
+      {overlays}
     </div>
   );
 }

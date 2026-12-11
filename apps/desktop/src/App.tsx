@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { hasReference } from "./state/session";
+import { hasReference, resultKey } from "./state/session";
 import { SessionProvider, useSessionState, useStore } from "./state/SessionProvider";
 import { strings } from "./state/strings";
 import { Button, IconButton, Icon, Segmented } from "./ui";
@@ -31,6 +31,9 @@ function Shell() {
   const rec = st.boards.find((b) => b.profile.id === st.boardId) ?? null;
   const aimAvailable = hasReference(rec, st.side);
   const live = st.live && aimAvailable && !!rec;
+  const key = rec ? resultKey(rec.profile.id, st.side) : "";
+  /** Already on the start screen: nothing on screen to leave. */
+  const atHome = !live && !(key && (st.results[key] || st.errors[key]));
 
   // Ctrl+, opens settings (one listener, latest state through the ref)
   const latest = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -49,6 +52,13 @@ function Shell() {
   return (
     <div className={styles.app}>
       <header className={styles.top}>
+        <IconButton
+          icon="home"
+          label={s.home}
+          disabled={atHome}
+          onClick={store.goHome}
+          data-testid="home"
+        />
         <BoardPicker
           boards={st.boards}
           current={rec}
