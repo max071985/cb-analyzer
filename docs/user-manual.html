@@ -11,7 +11,7 @@
     <div class="brand">
       <span class="brand-mark">CB</span>
       <span>CB Analyzer</span>
-      <span class="pill">Offline Manual · v0.1</span>
+      <span class="pill">Offline Manual · v0.3</span>
     </div>
     <div class="top-actions">
       <nav class="lang-switch" aria-label="Language">
@@ -64,6 +64,10 @@
             <strong>Built for the Bench</strong>
             <p>One screen, neutral chrome, drag-and-drop workflow, folder watching, and EN/RU shortcuts.</p>
           </div>
+        </div>
+        <div class="callout note">
+          <div class="callout-title">New in 0.3.0</div>
+          <p>A <strong>Home</strong> button at the top left returns to the capture screen from anywhere (<a href="#workspace">section 3</a>), and a <strong>poor-match warning</strong> stops a capture of the wrong side or the wrong board from being compared silently (<a href="#poor-match-warning">section 8.3</a>).</p>
         </div>
       </section>
 
@@ -140,7 +144,7 @@
 
         <h3>2.2 Two-Stage Alignment (Handheld vs. Stand)</h3>
         <ol>
-          <li><strong>Stage 1 — RGB Homography:</strong> Extracts RootSIFT features on clean RGB images and fits a RANSAC homography projected into thermal coordinates via <code>PiPInfo</code>. <strong>Handheld</strong> allows <code>0.85–1.18×</code> scale and <code>120 px</code> shift; <strong>Stand</strong> enforces <code>0.94–1.06×</code> scale, <code>45 px</code> shift, <code>2.0 px</code> error, and <code>≥ 12</code> inliers.</li>
+          <li><strong>Stage 1 — RGB Homography:</strong> Extracts RootSIFT features on clean RGB images and fits a RANSAC homography projected into thermal coordinates via <code>PiPInfo</code>. <strong>Handheld</strong> allows <code>0.85–1.18×</code> scale and <code>120 px</code> shift; <strong>Stand</strong> enforces <code>0.94–1.06×</code> scale, <code>45 px</code> shift, <code>2.0 px</code> error, and <code>≥ 12</code> inliers. <strong>Poor-match check:</strong> a capture of the same side is close to a plain move, turn and zoom (at most about <code>1.8×</code> of uneven stretch on the sample captures); the other side or another board matches only a handful of points and would be stretched, folded or mirrored. With fewer than <code>10</code> matching points or more than <code>2.5×</code> stretch, the app shows a <a href="#poor-match-warning">poor-match warning</a> instead of a distorted result.</li>
           <li><strong>Stage 2 — Thermal Parallax Polish:</strong> A fast <code>±3 px</code> truncated-L1 search over the board ROI cancels close-range lens parallax without being pulled by localized hotspots.</li>
         </ol>
 
@@ -152,10 +156,10 @@
         <h2>3. Workspace Overview &amp; Quick Start</h2>
         <figure class="shot">
           <img src="screenshots/en/01-ready.png" alt="CB Analyzer Ready state">
-          <figcaption>Figure 1 — The clean Ready screen: top bar (board picker, Front/Back toggle, Aim, Settings) and centered drop/capture stage.</figcaption>
+          <figcaption>Figure 1 — The clean Ready screen: top bar (Home, board picker, Front/Back toggle, Aim, Settings) and centered drop/capture stage.</figcaption>
         </figure>
         <ul>
-          <li><strong>Top bar (48 px):</strong> Board selector, <strong>Front | Back</strong> toggle, active status chips (<em>Watching &lt;folder&gt;</em>, <em>Warm-up m:ss</em>), <strong>Aim</strong>, and <strong>Settings</strong> (<kbd>Ctrl</kbd>+<kbd>,</kbd>).</li>
+          <li><strong>Top bar (48 px):</strong> <strong>Home</strong> (house icon, far left: back to the capture screen for the current board and side from a result, an error or Aim; the result on screen is cleared, past inspections stay under <strong>Recent</strong>), board selector, <strong>Front | Back</strong> toggle, active status chips (<em>Watching &lt;folder&gt;</em>, <em>Warm-up m:ss</em>), <strong>Aim</strong>, and <strong>Settings</strong> (<kbd>Ctrl</kbd>+<kbd>,</kbd>).</li>
           <li><strong>Drag &amp; drop anywhere:</strong> Drop <code>.jpg</code>/<code>.jpeg</code> (or a <code>.fff</code>, including one saved by <strong>Calibrated video</strong>) to inspect (or set the reference when a side has none), <code>.cbprofile</code> to import a board, or <code>.cbtheme</code> to install and apply a theme.</li>
         </ul>
         <div class="callout note">
@@ -302,6 +306,7 @@
           <img src="screenshots/en/10-live-aim.png" alt="Live camera aiming view">
           <figcaption>Figure 10 — Aim view: reference edge outline, Board area box, Handheld/Stand toggle, outline slider, sound cue, USB storage status, and the Capture calibrated (.fff) panel toggle.</figcaption>
         </figure>
+        <p>Click <strong>Back to inspection</strong>, <strong>Aim</strong> again, or <strong>Home</strong> to exit; the camera stops automatically.</p>
       </section>
 
       <section class="sec" id="capture">
@@ -325,7 +330,7 @@
         <h3>8.2 Checks for Every Method</h3>
         <p>Before any capture, check these in CB Analyzer:</p>
         <ol>
-          <li><strong>Board and side.</strong> The board picker shows the right board, and <strong>Front / Back</strong> matches the side you are shooting.</li>
+          <li><strong>Board and side.</strong> The board picker shows the right board, and <strong>Front / Back</strong> matches the side you are shooting. A mismatch is the usual cause of the <a href="#poor-match-warning">poor-match warning</a>.</li>
           <li><strong>Reference.</strong> The side has a reference. If it has none, the first capture you add <em>becomes</em> the reference, so make it a known-good board.</li>
           <li><strong>Camera mode.</strong> <strong>Handheld</strong> when you hold the camera, <strong>Stand</strong> when it is fixed above the board. Calibrated video always uses Stand.</li>
           <li><strong>Warm-up.</strong> Power the board for the same time as the reference (use <strong>Warm up</strong>).</li>
@@ -366,6 +371,29 @@
         </div>
         <p>The same title and steps appear in the board editor's <strong>Reference</strong> section when a reference cannot be added.</p>
         <p><strong>Retry in Stand mode</strong> appears only when the failed attempt used Handheld mode. It runs the same file again with the stand alignment, which also accepts a capture that is merely shifted a little. Use it only when the camera really was fixed above the board.</p>
+        <h4 id="poor-match-warning">Poor-match warning</h4>
+        <p>When a capture barely resembles the reference, CB Analyzer does not compare it straight away. A warning opens over the screen you were on, before the capture arrived:</p>
+        <figure class="shot">
+          <img src="screenshots/en/19-poor-match.png" alt="Poor-match warning over the Ready screen">
+          <figcaption>Figure 12 — A back-side capture dropped while Front is selected: the warning lists what to check and what proceeding means, with the measured match in small print.</figcaption>
+        </figure>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Check</th><th>Why</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>The <strong>Front / Back</strong> switch matches the side you photographed</td><td>Each side has its own reference; the other side never lines up</td></tr>
+              <tr><td>The <strong>board profile</strong> at the top left is the board you photographed</td><td>Another board's reference cannot match</td></tr>
+              <tr><td>Otherwise, retake with the whole board in the frame, from about the reference's distance and angle</td><td>A partial or steeply angled shot matches too few points; <strong>Aim</strong> helps line it up</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li><strong>Cancel</strong> (or <kbd>Esc</kbd>) drops the capture and returns to the screen from before it: the previous result, the Ready screen, or <strong>Aim</strong> if the capture came from there.</li>
+          <li><strong>I understand, proceed</strong> compares the same file anyway. The result opens with the headline <strong>Alignment is weak</strong> and offers <strong>Align by hand</strong> (section 6). Treat its findings with care: a stretched comparison can show hot or cold spots that are not real.</li>
+        </ul>
+        <p>The warning applies to <strong>Handheld</strong> captures. In <strong>Stand</strong> mode, and for every calibrated video capture, a capture that cannot be matched falls back to the stand alignment (identity plus a small thermal shift) instead. Some captures of the wrong side match so few points that alignment fails outright; those show the error screen <em>The capture could not be lined up with the reference</em> instead of the warning.</p>
         <h3 id="method-watch">8.4 Watch a Folder</h3>
         <p><strong>For:</strong> files that arrive in a folder without you: an import folder your FLIR software copies into, a synced or network folder, or a folder you copy SD-card files into. Every new finished <code>.jpg</code> / <code>.jpeg</code> / <code>.fff</code> saved there is inspected automatically.</p>
         <div class="callout note">
@@ -403,7 +431,7 @@
         </div>
         <figure class="shot">
           <img src="screenshots/en/14-watch-wrong-level.png" alt="Watch-folder message for captures in a subfolder">
-          <figcaption>Figure 12 — Watching a memory card's root folder: the captures are in <code>DCIM\100_FLIR</code>, so the message offers to watch that folder instead.</figcaption>
+          <figcaption>Figure 13 — Watching a memory card's root folder: the captures are in <code>DCIM\100_FLIR</code>, so the message offers to watch that folder instead.</figcaption>
         </figure>
         <h3 id="method-usb">8.5 Camera Snapshot (USB Import)</h3>
         <p><strong>For:</strong> bringing the camera's own radiometric <code>.jpg</code> straight into CB Analyzer over USB, without copying files by hand. With <strong>Auto-import on shutter</strong>, every press of the camera's shutter is imported and inspected.</p>
@@ -446,7 +474,7 @@
         <p>Imported files then go through the same checks as in 8.3.</p>
         <figure class="shot">
           <img src="screenshots/en/15-camera-snapshot-usb.png" alt="Camera snapshot dialog with USB storage not found">
-          <figcaption>Figure 13 — Camera snapshot with the camera's storage not found over USB: the USB box lists what to check while the live video keeps running.</figcaption>
+          <figcaption>Figure 14 — Camera snapshot with the camera's storage not found over USB: the USB box lists what to check while the live video keeps running.</figcaption>
         </figure>
         <h3 id="method-video">8.6 Calibrated Video</h3>
         <p><strong>For:</strong> capturing from the PC without pressing the camera's shutter or copying files, with the camera fixed on a stand. CB Analyzer turns the FLIR C5's live USB-C video into a radiometric <strong><code>.fff</code></strong>.</p>
@@ -489,7 +517,7 @@
         </ol>
         <figure class="shot">
           <img src="screenshots/en/16-calibrated-video.png" alt="Calibrated video dialog with all checks passing">
-          <figcaption>Figure 14 — Calibrated video: camera setup steps and the live Checks list beside the picture. Every check passes; the amber item warns that the reference is a camera file.</figcaption>
+          <figcaption>Figure 15 — Calibrated video: camera setup steps and the live Checks list beside the picture. Every check passes; the amber item warns that the reference is a camera file.</figcaption>
         </figure>
         <p><strong>When something is off:</strong> the <strong>Checks</strong> box re-checks the live picture about twice a second. Red items block the capture; amber items are warnings.</p>
         <div class="table-wrap">
@@ -511,7 +539,7 @@
         </div>
         <figure class="shot">
           <img src="screenshots/en/17-calibrated-colour-blocked.png" alt="Calibrated video dialog blocked by a colour palette">
-          <figcaption>Figure 15 — The camera still sends a colour palette (Iron): the colour check is red and both capture buttons stay disabled until the palette is Gray (White Hot).</figcaption>
+          <figcaption>Figure 16 — The camera still sends a colour palette (Iron): the colour check is red and both capture buttons stay disabled until the palette is Gray (White Hot).</figcaption>
         </figure>
         <p>After the capture, a message also warns if more than 2 % of the capture read at the top or bottom of the scale: hot spots or cold areas were cut off, so widen the scale and capture again.</p>
         <p>Calibrated video captures are always aligned in <strong>Stand</strong> mode, whether they come from this dialog, from <strong>Aim</strong>, or from a saved <code>.fff</code> you open later. Feature matching is tried first; if it cannot lock, the stand alignment is used (identity plus up to <code>±12 px</code> of thermal shift) and the <strong>Alignment</strong> panel shows <em>Fixed-stand thermal alignment applied</em>.</p>
@@ -525,13 +553,14 @@
               <tr><td><strong>Capture and reference were taken differently</strong></td><td>One of them came from calibrated video and the other is a camera file, so temperatures are not measured the same way</td><td>Retake the reference (or the capture) with the same method, and for calibrated video the same locked scale</td></tr>
               <tr><td><em>Aligned in Stand mode: calibrated video has no visible-light photo…</em></td><td>Handheld was selected, but a calibrated video capture is involved</td><td>Nothing; keep the camera fixed</td></tr>
               <tr><td><strong>Alignment is weak</strong></td><td>The match with the reference is unreliable</td><td><strong>Align by hand</strong> (section 6) or retake with the whole board in frame</td></tr>
+              <tr><td><em>Poor match with the reference: compared anyway at the user's request</em> (under <strong>Alignment is weak</strong>)</td><td>You chose <strong>I understand, proceed</strong> on the poor-match warning</td><td>Check the side and board, then retake; or <strong>Align by hand</strong> if the board really is the same</td></tr>
               <tr><td><em>The whole board is … warmer / cooler than the reference</em></td><td>Room temperature or warm-up differs, or (calibrated video) a different scale</td><td>Match the warm-up and, for calibrated video, the scale</td></tr>
             </tbody>
           </table>
         </div>
         <figure class="shot">
           <img src="screenshots/en/18-calibrated-result.png" alt="Result of a calibrated video capture">
-          <figcaption>Figure 16 — A calibrated video capture checked against a camera-file reference: the mixed-methods warning, and the note that Stand mode was used.</figcaption>
+          <figcaption>Figure 17 — A calibrated video capture checked against a camera-file reference: the mixed-methods warning, and the note that Stand mode was used.</figcaption>
         </figure>
       </section>
 
@@ -540,15 +569,19 @@
         <p>Press <kbd>Ctrl</kbd>+<kbd>,</kbd> or click the gear icon to switch between <strong>English</strong> and <strong>Русский</strong>, choose a built-in theme (<em>System, Bench, Graphite, Solder mask, Violet, High contrast</em>), install <code>.cbtheme</code> files, or export a copy to customize.</p>
         <figure class="shot">
           <img src="screenshots/en/11-settings-themes.png" alt="Settings and themes dialog">
-          <figcaption>Figure 17 — Settings dialog with built-in themes, installed custom Kapton theme, Save a copy, and EN/RU language switcher.</figcaption>
+          <figcaption>Figure 18 — Settings dialog with built-in themes, the example themes installed, Save a copy, the EN/RU language switcher, the update check and the user manual.</figcaption>
         </figure>
+        <ul>
+          <li><strong>Updates:</strong> shows the installed version. <strong>Check for updates</strong> looks up the latest release on GitHub (the only time the app goes online, and only when you click it); when a newer version exists, <strong>Download</strong> opens its release page.</li>
+          <li><strong>Help:</strong> <strong>Open user manual</strong> opens this manual in your browser, in the language you have selected.</li>
+        </ul>
         <div class="callout tip">
           <div class="callout-title">Measurement palettes stay fixed</div>
           <p>Themes style the window chrome only. Thermal and difference layers always use fixed scientific palettes (Ironbow and diverging blue/red) so temperature readings never shift.</p>
         </div>
         <figure class="shot">
           <img src="screenshots/en/12-theme-soldermask.png" alt="Solder mask dark theme">
-          <figcaption>Figure 18 — Solder mask dark PCB theme with ENIG gold primary action button and vivid heat findings.</figcaption>
+          <figcaption>Figure 19 — Solder mask dark PCB theme with ENIG gold primary action button and vivid heat findings.</figcaption>
         </figure>
       </section>
 
@@ -589,6 +622,7 @@ cb-cli demo-suite --raw-dir raw-data --out reports\demo</code></pre>
             <tbody>
               <tr><td><strong>Error screen instead of a result</strong></td><td>No usable thermal data, damaged file, or no alignment</td><td>Follow the numbered steps on the screen; <a href="#method-file">section 8.3</a> lists every case.</td></tr>
               <tr><td><strong>Alignment is weak</strong></td><td>Extreme angle, blur, damage, or Stand mode on handheld shot</td><td>Use <strong>Align by hand</strong>, switch to <strong>Handheld</strong>, or retake with full board in frame.</td></tr>
+              <tr><td><strong>Poor match: this capture does not look like the reference</strong></td><td>The Front / Back switch or the board profile does not match the board you photographed, or the shot is far off</td><td>Check both, click <strong>Cancel</strong> and capture again. Use <strong>I understand, proceed</strong> only if you are sure it is the same board and side.</td></tr>
               <tr><td><strong>Global shift warning</strong></td><td>Room temperature changed or soak time differed</td><td>Use the <strong>Warm up</strong> timer to match the reference soak duration.</td></tr>
               <tr><td><strong>False hotspots on metal</strong></td><td>Specular reflections on shields or connectors</td><td>Cover shiny metal with an <strong>Ignore</strong> mask in <strong>Edit board</strong>.</td></tr>
               <tr><td><strong>Camera video is colorized…</strong> (Calibrated video)</td><td>Colour palette, MSX, or measurement spots on the C5</td><td>Set <strong>Thermal only</strong>, palette <strong>Gray (White Hot)</strong>, <strong>Measurements Off</strong>, then capture again.</td></tr>
