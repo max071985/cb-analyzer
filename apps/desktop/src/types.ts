@@ -87,6 +87,7 @@ export interface ThermalAnomaly {
 
 export interface BoardThermalStats {
   valid_roi_pixels: number;
+  total_roi_pixels?: number;
   gold_min_c: number;
   gold_max_c: number;
   gold_median_c: number;
@@ -103,6 +104,7 @@ export interface BoardThermalStats {
   env_delta_min_c: number;
   env_delta_max_c: number;
   global_shift_warning: string | null;
+  roi_coverage_warning?: string | null;
 }
 
 export interface AnalysisReport {

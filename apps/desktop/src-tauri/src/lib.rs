@@ -21,7 +21,29 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_tmp_path(parent: &Path, stem: &str) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()))
+}
+
+fn validate_save_extension(path: &Path, allowed: &[&str], default_ext: &str, err_msg: &str) -> Result<PathBuf, String> {
+    let mut target = path.to_path_buf();
+    match target.extension().and_then(|e| e.to_str()) {
+        None => {
+            let mut s = target.into_os_string();
+            s.push(".");
+            s.push(default_ext);
+            target = PathBuf::from(s);
+            Ok(target)
+        }
+        Some(ext) if allowed.iter().any(|a| ext.eq_ignore_ascii_case(a)) => Ok(target),
+        Some(_) => Err(err_msg.to_string()),
+    }
+}
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -583,10 +605,10 @@ fn export_profile_bundle(
     out_path: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    lock(&state.store)
+    let written = lock(&state.store)
         .export_profile_bundle(&profile_id, &out_path)
         .map_err(err_text)?;
-    Ok(out_path)
+    Ok(written.display().to_string())
 }
 
 #[tauri::command(async)]
@@ -714,7 +736,7 @@ fn write_exact_capture(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("Invalid destination filename")?;
-    let tmp = parent.join(format!(".{stem}.{}.tmp", std::process::id()));
+    let tmp = unique_tmp_path(parent, stem);
     if let Err(e) = std::fs::write(&tmp, bytes) {
         let _ = std::fs::remove_file(&tmp);
         return Err(err_text(e));
@@ -736,7 +758,15 @@ fn download_and_validate_capture(
     let bytes = cb_camera::read_capture_bytes(device_id, object_id).map_err(err_text)?;
     let frame = decode_flir_rjpeg_bytes(&bytes, file_name.to_string(), None).map_err(err_text)?;
     let local_path = match save_to_path {
-        Some(target) => write_exact_capture(target, &bytes)?,
+        Some(target) => {
+            let validated = validate_save_extension(
+                target,
+                &["jpg", "jpeg", "fff"],
+                "jpg",
+                "Radiometric captures must be saved as .jpg, .jpeg, or .fff.",
+            )?;
+            write_exact_capture(&validated, &bytes)?
+        }
         None => cb_camera::write_unique_capture(imports_dir, file_name, &bytes).map_err(err_text)?,
     };
     Ok(ImportedCameraCapture {
@@ -941,10 +971,12 @@ fn capture_calibrated_uvc(
     let frame = decode_flir_rjpeg_bytes(&out.fff_bytes, file_name.clone(), None).map_err(err_text)?;
     let local_path = match save_to_path {
         Some(p) => {
-            let mut target = PathBuf::from(p);
-            if target.extension().is_none() {
-                target.set_extension("fff");
-            }
+            let target = validate_save_extension(
+                Path::new(&p),
+                &["fff"],
+                "fff",
+                "Calibrated captures must be saved as .fff.",
+            )?;
             write_exact_capture(&target, &out.fff_bytes)?
         }
         None => cb_camera::write_unique_capture(
@@ -1042,7 +1074,7 @@ fn open_manual(locale: String, app: AppHandle) -> Result<String, String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("rundll32.exe")
+        std::process::Command::new(updater::system_rundll32_path())
             .creation_flags(CREATE_NO_WINDOW)
             .args(["url.dll,FileProtocolHandler", &clean])
             .spawn()
@@ -1149,7 +1181,7 @@ pub fn save_snapshot_bytes(data_url_b64: &str, out_path: &Path) -> Result<PathBu
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("Invalid destination filename")?;
-    let tmp = parent.join(format!(".{stem}.{}.tmp", std::process::id()));
+    let tmp = unique_tmp_path(parent, stem);
     if let Err(e) = std::fs::write(&tmp, &out_bytes) {
         let _ = std::fs::remove_file(&tmp);
         return Err(err_text(e));
@@ -1175,13 +1207,12 @@ fn resolve_data_dir_from(
     if let Some(dir) = env_override.filter(|p| !p.as_os_str().is_empty()) {
         return dir;
     }
-    if let Some(ed) = exe_dir {
-        if ed.join("portable.txt").exists()
+    if let Some(ed) = exe_dir
+        && (ed.join("portable.txt").exists()
             || ed.join("cb-analyzer-portable").exists()
-            || ed.join("data").join("cb_analyzer.db").exists()
-        {
-            return ed.join("data");
-        }
+            || ed.join("data").join("cb_analyzer.db").exists())
+    {
+        return ed.join("data");
     }
     if let Some(dir) = app_local {
         return dir;
@@ -1448,7 +1479,7 @@ mod tests {
         )
         .unwrap();
 
-        seed_bundled_themes_from(&[src.clone()], &dst);
+        seed_bundled_themes_from(std::slice::from_ref(&src), &dst);
         assert!(dst.join("kapton.cbtheme").exists());
 
         // Second call when dst already exists does not overwrite or add
@@ -1477,5 +1508,28 @@ mod tests {
         assert!(save_snapshot_bytes(&data_url, &dir.join("evil.exe")).is_err());
         let bad = B64.encode(b"not an image");
         assert!(save_snapshot_bytes(&bad, &dir.join("bad.png")).is_err());
+    }
+
+    #[test]
+    fn validates_save_extensions_and_generates_unique_tmp_names() {
+        let dir = tmp("ext");
+        assert_eq!(
+            validate_save_extension(&dir.join("cap"), &["jpg", "jpeg", "fff"], "jpg", "bad").unwrap(),
+            dir.join("cap.jpg")
+        );
+        assert_eq!(
+            validate_save_extension(&dir.join("cap.FFF"), &["jpg", "jpeg", "fff"], "jpg", "bad").unwrap(),
+            dir.join("cap.FFF")
+        );
+        assert!(validate_save_extension(&dir.join("cap.exe"), &["jpg", "jpeg", "fff"], "jpg", "bad").is_err());
+        assert_eq!(
+            validate_save_extension(&dir.join("cal"), &["fff"], "fff", "bad").unwrap(),
+            dir.join("cal.fff")
+        );
+        assert!(validate_save_extension(&dir.join("cal.jpg"), &["fff"], "fff", "bad").is_err());
+
+        let t1 = unique_tmp_path(&dir, "shot.png");
+        let t2 = unique_tmp_path(&dir, "shot.png");
+        assert_ne!(t1, t2);
     }
 }

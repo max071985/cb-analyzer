@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const MAX_THEME_BYTES: u64 = 64 * 1024;
 pub const EXTENSION: &str = "cbtheme";
@@ -333,7 +336,8 @@ fn write_atomic(target: &Path, contents: &str) -> Result<(), String> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("Bad destination path")?;
-    let tmp = parent.join(format!(".{stem}.{}.tmp", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
     if let Err(e) = std::fs::write(&tmp, contents) {
         let _ = std::fs::remove_file(&tmp);
         return Err(describe_io(&e, "write"));

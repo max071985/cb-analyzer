@@ -71,6 +71,12 @@ fn handheld_repeatability_pairs_produce_zero_false_positives() {
             "{u_name} vs {g_name} had false-positive anomalies: {:?}",
             rep.anomalies
         );
+        assert!(rep.stats.total_roi_pixels > 0);
+        assert!(
+            rep.stats.roi_coverage_warning.is_none(),
+            "{u_name} vs {g_name} had unexpected coverage warning: {:?}",
+            rep.stats.roi_coverage_warning
+        );
     }
 }
 
@@ -282,7 +288,7 @@ fn build_raw_dat(w: u16, h: u16, raw_val: u16, big_endian: bool) -> Vec<u8> {
     } else {
         raw_val.to_le_bytes()
     };
-    for chunk in rec[32..].chunks_exact_mut(2) {
+    for chunk in rec[32..].as_chunks_mut::<2>().0 {
         chunk.copy_from_slice(&px_bytes);
     }
     rec
@@ -362,7 +368,7 @@ fn decodes_synthetic_dat_short_camerainfo_visual_formats_and_thermal_only() {
     vis_yuyv_rec[0..2].copy_from_slice(&[0x03, 0x00]);
     vis_yuyv_rec[2..4].copy_from_slice(&yw.to_le_bytes());
     vis_yuyv_rec[4..6].copy_from_slice(&yh.to_le_bytes());
-    for px in vis_yuyv_rec[32..].chunks_exact_mut(4) {
+    for px in vis_yuyv_rec[32..].as_chunks_mut::<4>().0 {
         px.copy_from_slice(&[128, 128, 128, 128]);
     }
     let fff_yuyv = build_synthetic_fff(
@@ -493,8 +499,10 @@ fn non_c5_resolutions_align_score_live_and_render_scale() {
 #[test]
 fn html_report_escapes_untrusted_strings() {
     let f24 = FlirRjpegSource::new(raw_path("FLIR0024.jpg")).capture().unwrap();
-    let mut profile = BoardProfile::default();
-    profile.id = "board-<script>alert(\"xss\")</script>".into();
+    let profile = BoardProfile {
+        id: "board-<script>alert(\"xss\")</script>".into(),
+        ..Default::default()
+    };
 
     let aligned = align_to_golden(&f24, &f24, &profile, Some(AlignmentMode::Handheld)).unwrap();
     let report = analyze_aligned_board(
@@ -568,8 +576,10 @@ fn rejects_oversized_png_bomb_and_invalid_profiles() {
     p_nan.board_roi.w = f32::NAN;
     assert!(matches!(p_nan.validate(), Err(CoreError::InvalidProfile(_))));
 
-    let mut p_emiss = BoardProfile::default();
-    p_emiss.emissivity_override = Some(2.0);
+    let p_emiss = BoardProfile {
+        emissivity_override: Some(2.0),
+        ..Default::default()
+    };
     assert!(matches!(p_emiss.validate(), Err(CoreError::InvalidProfile(_))));
 
     let mut p_tol = BoardProfile::default();

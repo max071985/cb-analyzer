@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use cb_core::flir::{MAX_CAPTURE_BYTES, decode_flir_rjpeg_bytes};
+use cb_core::flir::{MAX_CAPTURE_BYTES, decode_flir_rjpeg_bytes, read_capture_file};
 use cb_core::{
     AlignmentMode, AnalysisReport, BoardProfile, BoardSide, CoreError, ThermalFrame,
 };
@@ -12,9 +12,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -214,11 +217,34 @@ impl Store {
     }
 
     pub fn delete_profile(&self, id: &str) -> Result<(), StoreError> {
+        let rec = self.get_profile(id)?;
+        let mut blobs_to_remove: Vec<String> = Vec::new();
+        if let Some(b) = rec.golden_front_file {
+            blobs_to_remove.push(b);
+        }
+        if let Some(b) = rec.golden_back_file {
+            blobs_to_remove.push(b);
+        }
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT uut_blob FROM inspections WHERE profile_id = ?1")?;
+            let rows = stmt.query_map(params![id], |row| row.get::<_, String>(0))?;
+            for b in rows.flatten() {
+                blobs_to_remove.push(b);
+            }
+        }
+
         let affected = self
             .conn
             .execute("DELETE FROM profiles WHERE id = ?1", params![id])?;
         if affected == 0 {
             return Err(StoreError::NotFound(format!("profile {id}")));
+        }
+        for b in blobs_to_remove {
+            if let Ok(p) = self.blob_path(&b) {
+                let _ = std::fs::remove_file(p);
+            }
         }
         Ok(())
     }
@@ -230,6 +256,10 @@ impl Store {
         rjpeg_bytes: &[u8],
     ) -> Result<(ProfileRecord, ThermalFrame), StoreError> {
         let rec = self.get_profile(profile_id)?;
+        let old_blob = match side {
+            BoardSide::Front => rec.golden_front_file.clone(),
+            BoardSide::Back => rec.golden_back_file.clone(),
+        };
         let frame = decode_flir_rjpeg_bytes(
             rjpeg_bytes,
             format!("{profile_id}_{side:?}.jpg"),
@@ -262,6 +292,11 @@ impl Store {
             }
         };
         self.conn.execute(sql, params![profile_id, blob_name, now])?;
+        if let Some(old) = old_blob
+            && let Ok(p) = self.blob_path(&old)
+        {
+            let _ = std::fs::remove_file(p);
+        }
         Ok((self.get_profile(profile_id)?, frame))
     }
 
@@ -276,7 +311,7 @@ impl Store {
             BoardSide::Back => rec.golden_back_file,
         }
         .ok_or_else(|| StoreError::NotFound(format!("golden {side:?} for {profile_id}")))?;
-        let bytes = std::fs::read(self.blob_path(&blob)?)?;
+        let bytes = read_capture_file(&self.blob_path(&blob)?)?;
         let frame = decode_flir_rjpeg_bytes(&bytes, blob, rec.profile.emissivity_override)?;
         Ok(frame)
     }
@@ -348,18 +383,42 @@ impl Store {
         Ok(out)
     }
 
+    fn clear_golden_blob(&self, profile_id: &str, side: BoardSide) -> Result<(), StoreError> {
+        let rec = self.get_profile(profile_id)?;
+        let old_blob = match side {
+            BoardSide::Front => rec.golden_front_file,
+            BoardSide::Back => rec.golden_back_file,
+        };
+        let now = now_iso();
+        let sql = match side {
+            BoardSide::Front => {
+                "UPDATE profiles SET golden_front_blob = NULL, updated_at = ?2 WHERE id = ?1"
+            }
+            BoardSide::Back => {
+                "UPDATE profiles SET golden_back_blob = NULL, updated_at = ?2 WHERE id = ?1"
+            }
+        };
+        self.conn.execute(sql, params![profile_id, now])?;
+        if let Some(old) = old_blob
+            && let Ok(p) = self.blob_path(&old)
+        {
+            let _ = std::fs::remove_file(p);
+        }
+        Ok(())
+    }
+
     pub fn export_profile_bundle(
         &self,
         profile_id: &str,
         out_path: impl AsRef<Path>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<PathBuf, StoreError> {
         let rec = self.get_profile(profile_id)?;
         let gf_b64 = match rec.golden_front_file {
-            Some(ref f) => Some(B64.encode(std::fs::read(self.blob_path(f)?)?)),
+            Some(ref f) => Some(B64.encode(read_capture_file(&self.blob_path(f)?)?)),
             None => None,
         };
         let gb_b64 = match rec.golden_back_file {
-            Some(ref f) => Some(B64.encode(std::fs::read(self.blob_path(f)?)?)),
+            Some(ref f) => Some(B64.encode(read_capture_file(&self.blob_path(f)?)?)),
             None => None,
         };
         let bundle = ProfileBundle {
@@ -368,8 +427,39 @@ impl Store {
             golden_front_b64: gf_b64,
             golden_back_b64: gb_b64,
         };
-        std::fs::write(out_path, serde_json::to_string_pretty(&bundle)?)?;
-        Ok(())
+        let json = serde_json::to_string_pretty(&bundle)?;
+
+        let mut target = out_path.as_ref().to_path_buf();
+        if !target
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cbprofile"))
+        {
+            let mut s = target.into_os_string();
+            s.push(".cbprofile");
+            target = PathBuf::from(s);
+        }
+        let parent = target
+            .parent()
+            .ok_or_else(|| StoreError::Validation("invalid bundle output path".into()))?;
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let stem = target
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| StoreError::Validation("invalid bundle filename".into()))?;
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, json) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        if let Err(e) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        Ok(target)
     }
 
     pub fn import_profile_bundle(
@@ -409,6 +499,8 @@ impl Store {
                 return Err(StoreError::Validation("front reference exceeds size limit".into()));
             }
             self.set_golden_rjpeg(&bundle.profile.id, BoardSide::Front, &bytes)?;
+        } else {
+            self.clear_golden_blob(&bundle.profile.id, BoardSide::Front)?;
         }
         if let Some(ref b64) = bundle.golden_back_b64 {
             if b64.len() > (MAX_CAPTURE_BYTES as usize) * 2 {
@@ -419,6 +511,8 @@ impl Store {
                 return Err(StoreError::Validation("back reference exceeds size limit".into()));
             }
             self.set_golden_rjpeg(&bundle.profile.id, BoardSide::Back, &bytes)?;
+        } else {
+            self.clear_golden_blob(&bundle.profile.id, BoardSide::Back)?;
         }
         self.get_profile(&bundle.profile.id)
     }

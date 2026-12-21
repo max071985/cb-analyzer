@@ -53,17 +53,81 @@ struct GitHubRelease {
     assets: Vec<GitHubAsset>,
 }
 
+/// Returns the absolute path to `%SystemRoot%\System32\rundll32.exe` on Windows so callers
+/// never rely on untrusted `CreateProcessW` search paths.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn system_rundll32_path() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    root.join("System32").join("rundll32.exe")
+}
+
+fn percent_decode_strict(seg: &str) -> Option<String> {
+    let bytes = seg.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// Validates that a URL points strictly to this repository's GitHub Releases pages or assets.
 pub fn is_allowed_release_url(url: &str) -> bool {
     if url.len() > 512
-        || url.contains("..")
         || url
             .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '\'' | '\\'))
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '\'' | '\\' | '?' | '#'))
     {
         return false;
     }
-    url == RELEASES_PAGE_URL || url.starts_with(RELEASES_URL_PREFIX)
+    if url == RELEASES_PAGE_URL {
+        return true;
+    }
+    let Some(suffix) = url.strip_prefix(RELEASES_URL_PREFIX) else {
+        return false;
+    };
+    if suffix.is_empty() {
+        return false;
+    }
+    let mut parts = suffix.split('/');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if !matches!(first, "tag" | "download" | "latest") {
+        return false;
+    }
+    let mut has_rest = false;
+    for seg in parts {
+        if seg.is_empty() {
+            return false;
+        }
+        has_rest = true;
+        let Some(decoded) = percent_decode_strict(seg) else {
+            return false;
+        };
+        if decoded == "."
+            || decoded == ".."
+            || decoded.contains("..")
+            || decoded.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+        {
+            return false;
+        }
+    }
+    has_rest || first == "latest"
 }
 
 /// Parses a version string or Git tag (`v0.2.0`, `0.2.0`, `0.2`, etc.) into a SemVer `Version`.
@@ -97,10 +161,10 @@ pub fn pick_best_asset(assets: &[GitHubAsset], target_os: &str) -> Option<(Strin
             continue;
         }
         let lower = asset.name.to_ascii_lowercase();
-        if let Some(rank) = priorities.iter().position(|suffix| lower.ends_with(suffix)) {
-            if best.is_none_or(|(best_rank, _)| rank < best_rank) {
-                best = Some((rank, asset));
-            }
+        if let Some(rank) = priorities.iter().position(|suffix| lower.ends_with(suffix))
+            && best.is_none_or(|(best_rank, _)| rank < best_rank)
+        {
+            best = Some((rank, asset));
         }
     }
     best.map(|(_, a)| (a.name.clone(), a.browser_download_url.clone()))
@@ -247,7 +311,7 @@ pub fn open_release_url(url: &str) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("rundll32.exe")
+        std::process::Command::new(system_rundll32_path())
             .creation_flags(CREATE_NO_WINDOW)
             .args(["url.dll,FileProtocolHandler", url])
             .spawn()
@@ -308,6 +372,42 @@ mod tests {
         assert!(!is_allowed_release_url(
             "https://github.com/max071985/cb-analyzer/releases/../settings"
         ));
+        assert!(is_allowed_release_url(
+            "https://github.com/max071985/cb-analyzer/releases/download/v0.2.0/CB%20Analyzer_0.2.0_x64-setup.exe"
+        ));
+        assert!(is_allowed_release_url(
+            "https://github.com/max071985/cb-analyzer/releases/latest"
+        ));
+        assert!(!is_allowed_release_url(
+            "https://github.com/max071985/cb-analyzer/releases/%2e%2e/%2e%2e/other/repo"
+        ));
+        assert!(!is_allowed_release_url(
+            "https://github.com/max071985/cb-analyzer/releases/%2E%2E/settings"
+        ));
+        assert!(!is_allowed_release_url(
+            "https://github.com/max071985/cb-analyzer/releases/tag/v0.2.0%2fevil"
+        ));
+        assert!(!is_allowed_release_url(
+            "https://github.com/max071985/cb-analyzer/releases/tag/v0.2.0?foo=bar"
+        ));
+        assert!(!is_allowed_release_url(
+            "https://github.com/max071985/cb-analyzer/releases/tag/v0.2.0#frag"
+        ));
+        assert!(!is_allowed_release_url(
+            "https://github.com/max071985/cb-analyzer/releases//tag/v0.2.0"
+        ));
+        assert!(!is_allowed_release_url(
+            "https://github.com/max071985/cb-analyzer/releases/other/foo"
+        ));
+        #[cfg(target_os = "windows")]
+        {
+            let p = system_rundll32_path();
+            assert!(p.is_absolute(), "expected absolute rundll32 path: {p:?}");
+            assert!(
+                p.ends_with(r"System32\rundll32.exe"),
+                "unexpected rundll32 path: {p:?}"
+            );
+        }
     }
 
     #[test]

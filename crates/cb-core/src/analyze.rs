@@ -42,6 +42,8 @@ pub struct ThermalAnomaly {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardThermalStats {
     pub valid_roi_pixels: usize,
+    #[serde(default)]
+    pub total_roi_pixels: usize,
     pub gold_min_c: f32,
     pub gold_max_c: f32,
     pub gold_median_c: f32,
@@ -58,6 +60,8 @@ pub struct BoardThermalStats {
     pub env_delta_min_c: f32,
     pub env_delta_max_c: f32,
     pub global_shift_warning: Option<String>,
+    #[serde(default)]
+    pub roi_coverage_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,16 +112,12 @@ pub fn analyze_aligned_board(
     let mut gold_vals = Vec::with_capacity(n);
     let mut uut_vals = Vec::with_capacity(n);
 
+    let mut total_roi_pixels = 0usize;
     for y in 0..h {
         let ny = (y as f32 + 0.5) / h as f32;
         for x in 0..w {
             let nx = (x as f32 + 0.5) / w as f32;
             let idx = y * w + x;
-            let u = aligned_uut_temp_c[idx];
-            let g = golden.temp_c[idx];
-            if !u.is_finite() || !g.is_finite() {
-                continue;
-            }
             if !profile.board_roi.contains(nx, ny) {
                 continue;
             }
@@ -126,6 +126,15 @@ pub fn analyze_aligned_board(
                 .iter()
                 .any(|z| z.side == side && z.rect.contains(nx, ny));
             if excluded {
+                continue;
+            }
+            let g = golden.temp_c[idx];
+            if !g.is_finite() {
+                continue;
+            }
+            total_roi_pixels += 1;
+            let u = aligned_uut_temp_c[idx];
+            if !u.is_finite() {
                 continue;
             }
             roi_mask[idx] = true;
@@ -254,8 +263,25 @@ pub fn analyze_aligned_board(
         None
     };
 
+    let valid_roi_pixels = raw_vals.len();
+    let roi_coverage_warning = if total_roi_pixels > 0
+        && valid_roi_pixels * 10 < total_roi_pixels * 9
+    {
+        let missing_pct = (((total_roi_pixels - valid_roi_pixels) as f32
+            / total_roi_pixels as f32)
+            * 100.0)
+            .round()
+            .clamp(1.0, 100.0);
+        Some(format!(
+            "{missing_pct:.0}% of the board area was outside this capture and could not be checked (move back or reframe to inspect the full board)."
+        ))
+    } else {
+        None
+    };
+
     let stats = BoardThermalStats {
-        valid_roi_pixels: raw_vals.len(),
+        valid_roi_pixels,
+        total_roi_pixels,
         gold_min_c: g_min,
         gold_max_c: g_max,
         gold_median_c: g_med,
@@ -272,6 +298,7 @@ pub fn analyze_aligned_board(
         env_delta_min_c: env_min,
         env_delta_max_c: env_max,
         global_shift_warning,
+        roi_coverage_warning,
     };
 
     AnalysisReport {
@@ -525,4 +552,146 @@ fn quantiles(vals: &[f32]) -> (f32, f32, f32, f32) {
     let med = s[s.len() / 2];
     let p95 = s[((s.len() as f32) * 0.95).min((s.len() - 1) as f32) as usize];
     (min, max, med, p95)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flir::{CameraCalibration, PipInfo};
+    use crate::profile::AlignmentMode;
+    use image::RgbImage;
+
+    fn make_frame(temp_c: Vec<f32>, w: usize, h: usize) -> ThermalFrame {
+        ThermalFrame {
+            source_name: "gold.fff".into(),
+            timestamp: None,
+            thermal_width: w,
+            thermal_height: h,
+            temp_c,
+            visual_rgb: RgbImage::new(w as u32, h as u32),
+            calibration: CameraCalibration {
+                camera_model: "TestCam".into(),
+                emissivity: 0.95,
+                object_distance_m: 0.3,
+                reflected_temp_k: 293.15,
+                atmospheric_temp_k: 293.15,
+                planck_r1: 16528.0,
+                planck_b: 1427.5,
+                planck_f: 1.0,
+                planck_o: -1307,
+                planck_r2: 0.012,
+            },
+            pip: PipInfo {
+                real2ir: 1.0,
+                offset_x: 0,
+                offset_y: 0,
+                crop_x1: 0,
+                crop_x2: 0,
+                crop_y1: 0,
+                crop_y2: 0,
+            },
+        }
+    }
+
+    fn dummy_quality() -> AlignmentQuality {
+        AlignmentQuality {
+            mode: AlignmentMode::Handheld,
+            raw_matches: 30,
+            inliers: 28,
+            inlier_ratio: 0.93,
+            mean_reproj_err_px: 0.5,
+            scale_factor: 1.0,
+            rotation_deg: 0.0,
+            center_shift_px: 0.0,
+            thermal_polish_px: (0, 0),
+            confidence_score: 95.0,
+            passed: true,
+            guidance: vec!["Alignment locked".into()],
+        }
+    }
+
+    #[test]
+    fn warns_when_significant_roi_area_is_outside_capture() {
+        let (w, h) = (100usize, 100usize);
+        let gold = make_frame(vec![30.0; w * h], w, h);
+        let mut uut = vec![30.0; w * h];
+        // Mask out the left 25 columns inside a full-frame ROI.
+        for y in 0..h {
+            for x in 0..25 {
+                uut[y * w + x] = f32::NAN;
+            }
+        }
+        let profile = BoardProfile {
+            board_roi: RectNorm {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            ..Default::default()
+        };
+
+        let rep = analyze_aligned_board(&gold, "uut.jpg", &uut, dummy_quality(), BoardSide::Front, &profile);
+        assert_eq!(rep.stats.total_roi_pixels, 10_000);
+        assert_eq!(rep.stats.valid_roi_pixels, 7_500);
+        assert!(rep.stats.valid_roi_pixels < rep.stats.total_roi_pixels);
+        let warn = rep.stats.roi_coverage_warning.expect("expected coverage warning");
+        assert!(warn.contains("25%"), "unexpected warning text: {warn}");
+    }
+
+    #[test]
+    fn does_not_warn_for_shared_nan_hud_masks() {
+        let (w, h) = (100usize, 100usize);
+        let mut gold_t = vec![30.0; w * h];
+        let mut uut_t = vec![30.0; w * h];
+        // Both golden and UUT share a masked left HUD strip.
+        for y in 0..h {
+            for x in 0..25 {
+                gold_t[y * w + x] = f32::NAN;
+                uut_t[y * w + x] = f32::NAN;
+            }
+        }
+        let gold = make_frame(gold_t, w, h);
+        let profile = BoardProfile {
+            board_roi: RectNorm {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            ..Default::default()
+        };
+
+        let rep = analyze_aligned_board(&gold, "uut.fff", &uut_t, dummy_quality(), BoardSide::Front, &profile);
+        assert_eq!(rep.stats.total_roi_pixels, 7_500);
+        assert_eq!(rep.stats.valid_roi_pixels, 7_500);
+        assert!(rep.stats.roi_coverage_warning.is_none());
+    }
+
+    #[test]
+    fn legacy_board_thermal_stats_json_deserializes_with_defaults() {
+        let legacy_json = r#"{
+            "valid_roi_pixels": 5000,
+            "gold_min_c": 22.0,
+            "gold_max_c": 40.0,
+            "gold_median_c": 26.0,
+            "gold_p95_c": 35.0,
+            "uut_min_c": 22.5,
+            "uut_max_c": 41.0,
+            "uut_median_c": 26.5,
+            "uut_p95_c": 36.0,
+            "raw_delta_min_c": -1.0,
+            "raw_delta_median_c": 0.5,
+            "raw_delta_max_c": 2.0,
+            "rel_delta_min_c": -1.5,
+            "rel_delta_max_c": 1.5,
+            "env_delta_min_c": -0.5,
+            "env_delta_max_c": 0.8,
+            "global_shift_warning": null
+        }"#;
+        let stats: BoardThermalStats = serde_json::from_str(legacy_json).expect("deserialize legacy stats");
+        assert_eq!(stats.valid_roi_pixels, 5000);
+        assert_eq!(stats.total_roi_pixels, 0);
+        assert!(stats.roi_coverage_warning.is_none());
+    }
 }

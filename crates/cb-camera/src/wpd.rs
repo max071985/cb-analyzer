@@ -20,7 +20,7 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize, STGM_READ,
 };
-use windows::Win32::System::Variant::{VT_DATE, VT_LPWSTR, VT_UI4, VT_UI8};
+use windows::Win32::System::Variant::{VT_DATE, VT_UI4, VT_UI8};
 use windows_core::{GUID, HSTRING, PCWSTR, PWSTR};
 
 struct ComGuard {
@@ -143,11 +143,14 @@ fn check_supports_remote_capture(device: &IPortableDevice) -> bool {
         return false;
     };
     let mut count = 0u32;
+    // Win32 metadata marks these out-params as `&`, but COM writes through the pointer.
+    #[allow(clippy::unnecessary_mut_passed)]
     if unsafe { cmds.GetCount(&mut count) }.is_err() {
         return false;
     }
     for i in 0..count {
         let mut key = PROPERTYKEY::default();
+        #[allow(clippy::unnecessary_mut_passed)]
         if unsafe { cmds.GetAt(i, &mut key) }.is_ok()
             && key == WPD_COMMAND_STILL_IMAGE_CAPTURE_INITIATE
         {
@@ -271,8 +274,6 @@ fn read_prop_date_ms(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<
         let vt = pv.Anonymous.Anonymous.vt;
         if vt == VT_DATE {
             ole_date_to_epoch_ms(pv.Anonymous.Anonymous.Anonymous.date)
-        } else if vt == VT_LPWSTR {
-            None
         } else {
             None
         }
@@ -328,18 +329,24 @@ pub fn list_captures(
             unsafe { content.Properties() }.map_err(|e| map_werr("get WPD properties", e))?;
         let keys = build_capture_keys()?;
 
+        const MAX_WPD_CONTAINERS: usize = 256;
+        const MAX_WPD_OBJECTS_SCANNED: usize = 4096;
+
         let mut captures = Vec::new();
         let mut queue: VecDeque<(String, String, usize)> = VecDeque::new();
+        let mut containers_visited = 0usize;
+        let mut objects_scanned = 0usize;
         queue.push_back((
             unsafe { WPD_DEVICE_OBJECT_ID.to_string() }.unwrap_or_else(|_| "DEVICE".into()),
             String::new(),
             0,
         ));
 
-        while let Some((parent_id, folder_path, depth)) = queue.pop_front() {
-            if depth >= 5 {
+        'traverse: while let Some((parent_id, folder_path, depth)) = queue.pop_front() {
+            if depth >= 5 || containers_visited >= MAX_WPD_CONTAINERS {
                 continue;
             }
+            containers_visited += 1;
             let parent_h = HSTRING::from(&parent_id);
             let Ok(enum_ids) =
                 (unsafe { content.EnumObjects(0, PCWSTR(parent_h.as_ptr()), None) })
@@ -356,9 +363,10 @@ pub fn list_captures(
                 }
                 for raw in batch.into_iter().take(fetched as usize) {
                     let obj_id = unsafe { pwstr_to_string_and_free(raw) };
-                    if obj_id.is_empty() {
+                    if obj_id.is_empty() || objects_scanned >= MAX_WPD_OBJECTS_SCANNED {
                         continue;
                     }
+                    objects_scanned += 1;
                     let Some((name, ctype, size, modified_ms)) =
                         read_object_meta(&props, &keys, &obj_id)
                     else {
@@ -371,14 +379,16 @@ pub fn list_captures(
                         if name.eq_ignore_ascii_case("doupdate") {
                             continue;
                         }
-                        let next_path = if folder_path.is_empty() {
-                            name
-                        } else if name.is_empty() {
-                            folder_path.clone()
-                        } else {
-                            format!("{folder_path}/{name}")
-                        };
-                        queue.push_back((obj_id, next_path, depth + 1));
+                        if containers_visited + queue.len() < MAX_WPD_CONTAINERS {
+                            let next_path = if folder_path.is_empty() {
+                                name
+                            } else if name.is_empty() {
+                                folder_path.clone()
+                            } else {
+                                format!("{folder_path}/{name}")
+                            };
+                            queue.push_back((obj_id, next_path, depth + 1));
+                        }
                     } else if is_radiometric_filename(&name) && size > 0 {
                         captures.push(CameraCaptureItem {
                             object_id: obj_id,
@@ -388,6 +398,9 @@ pub fn list_captures(
                             modified_epoch_ms: modified_ms,
                         });
                     }
+                }
+                if objects_scanned >= MAX_WPD_OBJECTS_SCANNED {
+                    break 'traverse;
                 }
                 if hr == S_FALSE {
                     break;

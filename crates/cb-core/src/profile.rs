@@ -255,10 +255,24 @@ fn validate_rect(r: &RectNorm, label: &str) -> Result<(), CoreError> {
         || !(0.0..=1.0).contains(&r.y)
         || !(r.w > 0.0 && r.w <= 1.0)
         || !(r.h > 0.0 && r.h <= 1.0)
+        || r.x + r.w > 1.0001
+        || r.y + r.h > 1.0001
     {
         return Err(CoreError::InvalidProfile(format!(
             "{label} coordinates must be finite and normalized within 0..=1 with positive size"
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_rect_checks_bounds_sum_with_tolerance() {
+        assert!(validate_rect(&RectNorm { x: 0.08, y: 0.0, w: 0.92, h: 1.0 }, "roi").is_ok());
+        assert!(validate_rect(&RectNorm { x: 0.8, y: 0.0, w: 0.5, h: 0.5 }, "roi").is_err());
+        assert!(validate_rect(&RectNorm { x: 0.0, y: 0.8, w: 0.5, h: 0.5 }, "roi").is_err());
+    }
 }

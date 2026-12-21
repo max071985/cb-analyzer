@@ -779,9 +779,15 @@ fn parse_camera_info(rec: &[u8]) -> Result<CameraCalibration, CoreError> {
         String::new()
     };
 
+    let emissivity = f32_at(32);
     let planck_r1 = f32_at(88);
     let planck_b = f32_at(92);
     let planck_f = f32_at(96);
+    if !emissivity.is_finite() || !planck_f.is_finite() {
+        return Err(CoreError::InvalidFff(
+            "invalid emissivity or Planck F in CameraInfo".into(),
+        ));
+    }
     if !planck_r1.is_finite() || planck_r1 <= 0.0 || !planck_b.is_finite() || planck_b <= 0.0 {
         return Err(CoreError::InvalidFff(
             "invalid Planck calibration constants in CameraInfo".into(),
@@ -797,7 +803,7 @@ fn parse_camera_info(rec: &[u8]) -> Result<CameraCalibration, CoreError> {
 
     Ok(CameraCalibration {
         camera_model,
-        emissivity: f32_at(32),
+        emissivity,
         object_distance_m: f32_at(36),
         reflected_temp_k: f32_at(40),
         atmospheric_temp_k: f32_at(44),
@@ -943,4 +949,41 @@ fn extract_exif_timestamp(header: &[u8]) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_cam_info() -> Vec<u8> {
+        let mut rec = vec![0u8; 100];
+        rec[0..2].copy_from_slice(&[0x02, 0x00]); // LE
+        rec[32..36].copy_from_slice(&0.95f32.to_le_bytes());
+        rec[36..40].copy_from_slice(&0.5f32.to_le_bytes());
+        rec[40..44].copy_from_slice(&293.15f32.to_le_bytes());
+        rec[44..48].copy_from_slice(&293.15f32.to_le_bytes());
+        rec[88..92].copy_from_slice(&14000.0f32.to_le_bytes());
+        rec[92..96].copy_from_slice(&1400.0f32.to_le_bytes());
+        rec[96..100].copy_from_slice(&1.0f32.to_le_bytes());
+        rec
+    }
+
+    #[test]
+    fn parse_camera_info_rejects_nan_emissivity_and_planck_f() {
+        assert!(parse_camera_info(&valid_cam_info()).is_ok());
+
+        let mut bad_emiss = valid_cam_info();
+        bad_emiss[32..36].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(matches!(
+            parse_camera_info(&bad_emiss),
+            Err(CoreError::InvalidFff(_))
+        ));
+
+        let mut bad_f = valid_cam_info();
+        bad_f[96..100].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(matches!(
+            parse_camera_info(&bad_f),
+            Err(CoreError::InvalidFff(_))
+        ));
+    }
 }

@@ -607,12 +607,14 @@ fn evaluate_quality(
     if reproj_err > max_err {
         guidance.push(format!("High reprojection error ({reproj_err:.2} px)"));
     }
+    // H maps UUT/live -> Golden, so scale < 1 means the board looks larger in UUT/live (camera too close)
+    // and scale > 1 means it looks smaller (camera too far).
     if scale < min_scale {
         let pct = ((1.0 - scale) * 100.0).round();
-        guidance.push(format!("Move closer (~{pct:.0}%) to lock parallax"));
+        guidance.push(format!("Move farther (~{pct:.0}%) to lock parallax"));
     } else if scale > max_scale {
         let pct = ((scale - 1.0) * 100.0).round();
-        guidance.push(format!("Move farther (~{pct:.0}%) to lock parallax"));
+        guidance.push(format!("Move closer (~{pct:.0}%) to lock parallax"));
     }
     if shift_px > max_shift {
         if dx.abs() > dy.abs() {
@@ -773,7 +775,8 @@ fn polish_thermal_translation_radius(
 
     let mut best_score = f32::INFINITY;
     let mut best = (0i32, 0i32);
-    let mut diffs = Vec::with_capacity(((x1 - x0) * (y1 - y0)) as usize);
+    let cap = ((x1 - x0).max(0) * (y1 - y0).max(0)) as usize;
+    let mut diffs = Vec::with_capacity(cap);
 
     for dy in -radius..=radius {
         for dx in -radius..=radius {
@@ -1034,6 +1037,8 @@ pub fn score_live_frame(
     let inliers = inlier_matches.len();
     let inlier_ratio = inliers as f32 / raw_matches.max(1) as f32;
     let mean_reproj_err_px = compute_mean_reproj_err(&inlier_matches, &h);
+    let distortion = homography_distortion(&h, live_w, live_h);
+    let distorted = !distortion.is_finite() || distortion > POOR_MATCH_MAX_DISTORTION;
     let (scale_factor, rotation_deg, center_shift_px, dx, dy) = homography_diagnostics(
         &h,
         live_w,
@@ -1041,7 +1046,7 @@ pub fn score_live_frame(
         g_gray.width() as f64,
         g_gray.height() as f64,
     );
-    let (passed, confidence_score, guidance) = evaluate_quality(
+    let (mut passed, confidence_score, mut guidance) = evaluate_quality(
         mode,
         inliers,
         inlier_ratio,
@@ -1052,25 +1057,35 @@ pub fn score_live_frame(
         dx,
         dy,
     );
+    if distorted {
+        passed = false;
+        if guidance.as_slice() == ["Alignment locked"] {
+            guidance[0] = "Align board inside frame — low feature overlap".into();
+        }
+    }
 
     // Project Golden board_roi corners into live frame normalized coordinates
-    let board_quad_norm = invert_3x3(&h).and_then(|h_inv| {
-        let gw = g_gray.width() as f64;
-        let gh = g_gray.height() as f64;
-        let r = &profile.board_roi;
-        let corners = [
-            (r.x as f64 * gw, r.y as f64 * gh),
-            ((r.x + r.w) as f64 * gw, r.y as f64 * gh),
-            ((r.x + r.w) as f64 * gw, (r.y + r.h) as f64 * gh),
-            (r.x as f64 * gw, (r.y + r.h) as f64 * gh),
-        ];
-        let mut out = [(0.0f32, 0.0f32); 4];
-        for (i, &(cx, cy)) in corners.iter().enumerate() {
-            let (lx, ly) = project_pt(&h_inv, cx, cy)?;
-            out[i] = ((lx / live_w) as f32, (ly / live_h) as f32);
-        }
-        Some(out)
-    });
+    let board_quad_norm = if distorted {
+        None
+    } else {
+        invert_3x3(&h).and_then(|h_inv| {
+            let gw = g_gray.width() as f64;
+            let gh = g_gray.height() as f64;
+            let r = &profile.board_roi;
+            let corners = [
+                (r.x as f64 * gw, r.y as f64 * gh),
+                ((r.x + r.w) as f64 * gw, r.y as f64 * gh),
+                ((r.x + r.w) as f64 * gw, (r.y + r.h) as f64 * gh),
+                (r.x as f64 * gw, (r.y + r.h) as f64 * gh),
+            ];
+            let mut out = [(0.0f32, 0.0f32); 4];
+            for (i, &(cx, cy)) in corners.iter().enumerate() {
+                let (lx, ly) = project_pt(&h_inv, cx, cy)?;
+                out[i] = ((lx / live_w) as f32, (ly / live_h) as f32);
+            }
+            Some(out)
+        })
+    };
 
     Ok(LiveAlignmentScore {
         quality: AlignmentQuality {
@@ -1205,5 +1220,52 @@ mod tests {
         assert!(align_to_golden(&flat, &flat, &profile, Some(AlignmentMode::Handheld)).is_err());
         let fixed_flat = align_to_golden(&flat, &flat, &profile, Some(AlignmentMode::Fixed)).unwrap();
         assert!(fixed_flat.quality.passed);
+    }
+
+    #[test]
+    fn scale_guidance_direction_matches_uut_to_golden_homography() {
+        // Closer camera: board appears larger in UUT/live, so H shrinks it by 0.75x to match Golden.
+        let h_too_close = [[0.75, 0.0, 80.0], [0.0, 0.75, 60.0], [0.0, 0.0, 1.0]];
+        let (scale_close, rot_close, shift_close, dx_close, dy_close) =
+            homography_diagnostics(&h_too_close, 640.0, 480.0, 640.0, 480.0);
+        assert!(scale_close < 0.85, "expected scale < 0.85, got {scale_close}");
+        let (passed_close, _, guide_close) = evaluate_quality(
+            AlignmentMode::Handheld,
+            30,
+            0.8,
+            1.0,
+            scale_close,
+            rot_close,
+            shift_close,
+            dx_close,
+            dy_close,
+        );
+        assert!(!passed_close);
+        assert!(
+            guide_close.iter().any(|g| g.contains("Move farther")),
+            "expected 'Move farther' for closer camera, got {guide_close:?}"
+        );
+
+        // Farther camera: board appears smaller in UUT/live, so H enlarges it by 1.35x to match Golden.
+        let h_too_far = [[1.35, 0.0, -112.0], [0.0, 1.35, -84.0], [0.0, 0.0, 1.0]];
+        let (scale_far, rot_far, shift_far, dx_far, dy_far) =
+            homography_diagnostics(&h_too_far, 640.0, 480.0, 640.0, 480.0);
+        assert!(scale_far > 1.18, "expected scale > 1.18, got {scale_far}");
+        let (passed_far, _, guide_far) = evaluate_quality(
+            AlignmentMode::Handheld,
+            30,
+            0.8,
+            1.0,
+            scale_far,
+            rot_far,
+            shift_far,
+            dx_far,
+            dy_far,
+        );
+        assert!(!passed_far);
+        assert!(
+            guide_far.iter().any(|g| g.contains("Move closer")),
+            "expected 'Move closer' for farther camera, got {guide_far:?}"
+        );
     }
 }

@@ -58,18 +58,47 @@ fn store_crud_golden_inspection_and_bundle_roundtrip() {
     let hist = store.list_inspections(&prof.id, 10).expect("list inspections");
     assert_eq!(hist.len(), 1);
 
-    let bundle_path = tmp.join("export.cbprofile");
-    store
-        .export_profile_bundle(&prof.id, &bundle_path)
+    let bundle_path = store
+        .export_profile_bundle(&prof.id, tmp.join("export"))
         .expect("export bundle");
+    assert_eq!(bundle_path.file_name().unwrap(), "export.cbprofile");
+    let old_gold_blob = store.blob_path(rec.golden_front_file.as_ref().unwrap()).unwrap();
+    let old_uut_blob = store.blob_path(&hist[0].uut_file).unwrap();
+    assert!(old_gold_blob.exists());
+    assert!(old_uut_blob.exists());
+
     store.delete_profile(&prof.id).expect("delete");
     assert!(store.list_profiles().unwrap().is_empty());
+    assert!(!old_gold_blob.exists(), "golden blob should be removed on delete_profile");
+    assert!(!old_uut_blob.exists(), "inspection blob should be removed on delete_profile");
 
     let imported = store
         .import_profile_bundle(&bundle_path)
         .expect("import bundle");
     assert_eq!(imported.profile.id, prof.id);
-    assert!(imported.golden_front_file.is_some());
+    let imported_front = store
+        .blob_path(imported.golden_front_file.as_ref().unwrap())
+        .unwrap();
+    assert!(imported_front.exists());
+
+    // Re-importing a bundle over the same profile ID with golden_front_b64: None clears the old ref
+    let cleared_bundle = tmp.join("cleared.cbprofile");
+    std::fs::write(
+        &cleared_bundle,
+        serde_json::to_string(&serde_json::json!({
+            "version": 1,
+            "profile": prof,
+            "golden_front_b64": null,
+            "golden_back_b64": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let cleared = store
+        .import_profile_bundle(&cleared_bundle)
+        .expect("import cleared bundle");
+    assert!(cleared.golden_front_file.is_none(), "stale front ref should be cleared");
+    assert!(!imported_front.exists(), "stale front blob should be removed");
 
     // Security validations: reject traversal blob names and unsupported bundle versions
     assert!(matches!(

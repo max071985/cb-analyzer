@@ -50,6 +50,12 @@ export function Panel(p: PanelProps) {
   const n = report.anomalies.length;
   const median = report.stats.raw_delta_median_c;
   const shift = report.stats.global_shift_warning;
+  const coverageWarn = report.stats.roi_coverage_warning;
+  const totalRoi = report.stats.total_roi_pixels ?? 0;
+  const missingPct =
+    coverageWarn && totalRoi > 0
+      ? Math.min(100, Math.max(1, Math.round(((totalRoi - report.stats.valid_roi_pixels) / totalRoi) * 100)))
+      : null;
   const guidance = formatGuidance(report.alignment.guidance, locale);
   const calCapture = isCalibratedVideo(p.payload.uut_camera_model);
   const calReference = isCalibratedVideo(p.payload.golden_camera_model);
@@ -92,6 +98,11 @@ export function Panel(p: PanelProps) {
           {shift && (
             <p className={styles.note} data-testid="shift-notice">
               {median < 0 ? s.shiftCooler(fmt.temp(Math.abs(median))) : s.shiftWarmer(fmt.temp(Math.abs(median)))}
+            </p>
+          )}
+          {missingPct !== null && (
+            <p className={styles.note} data-testid="coverage-notice">
+              {s.clippedBoard(missingPct)}
             </p>
           )}
           {weak && n === 0 && <p className={styles.note}>{s.weakEmpty}</p>}

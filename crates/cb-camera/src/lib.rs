@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_os = "windows")]
 mod wpd;
@@ -235,16 +238,25 @@ pub fn write_unique_capture(
         if !candidate.exists() {
             break;
         }
-        if let Ok(existing) = std::fs::read(&candidate)
+        if std::fs::metadata(&candidate)
+            .ok()
+            .is_some_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+            && let Ok(existing) = std::fs::read(&candidate)
             && existing == bytes
         {
             return Ok(candidate);
+        }
+        if suffix >= 10_000 {
+            return Err(CameraError::Backend(
+                "too many duplicate capture filenames".into(),
+            ));
         }
         candidate = dir.join(format!("{stem}-{suffix}.{ext}"));
         suffix += 1;
     }
 
-    let tmp = dir.join(format!(".{stem}.{}.tmp", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
     if let Err(e) = std::fs::write(&tmp, bytes) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
@@ -357,7 +369,7 @@ mod tests {
     fn tracker_waits_for_stable_size_and_dedups_reconnects() {
         let mut tracker = CaptureDiffTracker::new();
         let existing = item("o1", "FLIR0034.jpg", 120_000, None);
-        assert!(tracker.update(&[existing.clone()]).is_empty());
+        assert!(tracker.update(std::slice::from_ref(&existing)).is_empty());
 
         // Growing file: 0 bytes -> 50k -> 123k -> 123k (ready)
         let f_zero = item("o2", "FLIR0035.jpg", 0, None);

@@ -10,7 +10,7 @@ use std::path::Path;
 /// regardless of sensor resolution (`160x120 -> 4`, `320x240 -> 2`, `640x480 -> 1`).
 pub fn recommended_render_scale(w: usize, h: usize) -> u32 {
     let long = w.max(h).max(1);
-    ((640 + long - 1) / long).clamp(1, 4) as u32
+    640_usize.div_ceil(long).clamp(1, 4) as u32
 }
 
 /// Renders a fixed-scale Ironbow/Inferno thermal PNG scaled to `out_w x out_h`.
@@ -165,7 +165,9 @@ pub fn render_overlay_rgb(
         draw_rect(&mut out, bx0, by0, bx1, by1, col, 2);
 
         let label = format!("#{} {:+.1}C", a.id, a.peak_env_delta_c);
-        let lx = bx0.clamp(4, out_w as i32 - 120);
+        let min_lx = 4.min((out_w as i32 - 1).max(0));
+        let max_lx = (out_w as i32 - 120).max(min_lx);
+        let lx = bx0.clamp(min_lx, max_lx);
         let ly = if by0 > 18 { by0 - 15 } else { by1 + 4 };
         draw_label_box(&mut out, lx, ly, &label, col);
     }
@@ -254,6 +256,10 @@ fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String 
         Some(msg) => format!("<div class=\"warn\">{}</div>", escape_html(msg)),
         None => String::new(),
     };
+    let coverage_banner = match &report.stats.roi_coverage_warning {
+        Some(msg) => format!("<div class=\"warn\">{}</div>", escape_html(msg)),
+        None => String::new(),
+    };
 
     format!(
         r#"<!doctype html>
@@ -284,6 +290,7 @@ fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String 
     Global ΔT Median: <b>{med:+.1}°C</b>
   </div>
   {shift_banner}
+  {coverage_banner}
   <div class="grid">
     <div class="card"><h3>Anomaly Overlay on Clean Aligned RGB</h3><img src="overlay_rgb.png" alt="overlay"></div>
     <div class="card"><h3>Envelope ΔT Map (Hot=Red, Cold=Blue)</h3><img src="delta_map.png" alt="delta"></div>
@@ -469,6 +476,9 @@ pub fn render_edge_wireframe_rgba(fov_rgb: &RgbImage) -> RgbaImage {
 fn draw_rect(img: &mut RgbImage, x0: i32, y0: i32, x1: i32, y1: i32, col: Rgb<u8>, thick: i32) {
     let w = img.width() as i32;
     let h = img.height() as i32;
+    if w <= 0 || h <= 0 {
+        return;
+    }
     for t in 0..thick {
         let lx0 = (x0 - t).clamp(0, w - 1);
         let rx1 = (x1 + t).clamp(0, w - 1);
@@ -531,5 +541,83 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         '#' => [0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A],
         'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
         _ => [0x00; 7],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::align::AlignmentQuality;
+    use crate::analyze::{BoardThermalStats, Severity, ThermalAnomaly};
+    use crate::profile::{AlignmentMode, BoardSide};
+
+    #[test]
+    fn render_overlay_and_draw_rect_handle_narrow_and_empty_images() {
+        let mut empty = RgbImage::new(0, 0);
+        draw_rect(&mut empty, 0, 0, 10, 10, Rgb([255, 0, 0]), 2);
+
+        let base = RgbImage::new(64, 48);
+        let profile = BoardProfile::default();
+        let report = AnalysisReport {
+            profile_id: "narrow".into(),
+            side: BoardSide::Front,
+            golden_source: "g.fff".into(),
+            uut_source: "u.fff".into(),
+            alignment: AlignmentQuality {
+                mode: AlignmentMode::Fixed,
+                raw_matches: 0,
+                inliers: 0,
+                inlier_ratio: 0.0,
+                mean_reproj_err_px: 0.0,
+                scale_factor: 1.0,
+                rotation_deg: 0.0,
+                center_shift_px: 0.0,
+                thermal_polish_px: (0, 0),
+                confidence_score: 80.0,
+                passed: true,
+                guidance: vec![],
+            },
+            stats: BoardThermalStats {
+                valid_roi_pixels: 100,
+                total_roi_pixels: 100,
+                gold_min_c: 20.0,
+                gold_max_c: 40.0,
+                gold_median_c: 25.0,
+                gold_p95_c: 35.0,
+                uut_min_c: 20.0,
+                uut_max_c: 55.0,
+                uut_median_c: 25.0,
+                uut_p95_c: 45.0,
+                raw_delta_min_c: 0.0,
+                raw_delta_median_c: 0.0,
+                raw_delta_max_c: 15.0,
+                rel_delta_min_c: 0.0,
+                rel_delta_max_c: 15.0,
+                env_delta_min_c: 0.0,
+                env_delta_max_c: 15.0,
+                global_shift_warning: None,
+                roi_coverage_warning: None,
+            },
+            anomalies: vec![ThermalAnomaly {
+                id: 1,
+                polarity: AnomalyPolarity::Hot,
+                severity: Severity::Critical,
+                side: BoardSide::Front,
+                area_px: 4,
+                bbox_thermal: (4, 4, 8, 8),
+                centroid_norm: (0.4, 0.4),
+                peak_uut_c: 55.0,
+                peak_gold_c: 40.0,
+                peak_raw_delta_c: 15.0,
+                peak_rel_delta_c: 15.0,
+                peak_env_delta_c: 15.0,
+                matched_zones: vec![],
+                triage_hints: vec![],
+            }],
+            env_delta_map: vec![0.0; 16 * 12],
+            raw_delta_map: vec![0.0; 16 * 12],
+        };
+        let out = render_overlay_rgb(&base, &report, 16, 12, &profile);
+        assert_eq!(out.dimensions(), (64, 48));
     }
 }
