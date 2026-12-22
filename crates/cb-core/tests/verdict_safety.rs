@@ -412,7 +412,7 @@ fn peak_temperature_is_the_hottest_pixel_and_drives_the_alarm() {
 }
 
 #[test]
-fn cold_peak_is_the_coldest_pixel() {
+fn cold_finding_is_read_where_it_deviates_most() {
     let mut gold = flat(30.0);
     fill(&mut gold, 40, 40, 5, 10, 60.0);
     let mut uut = gold.clone();
@@ -422,8 +422,9 @@ fn cold_peak_is_the_coldest_pixel() {
     let rep = run(&gold, &uut);
     assert_eq!(rep.anomalies.len(), 1, "{:?}", rep.anomalies);
     let a = &rep.anomalies[0];
-    assert_eq!(a.peak_uut_c, 22.0);
-    assert_eq!(a.peak_gold_c, 30.0);
+    // Not 22 against 30: that is the coldest spot, but not the one that should be warm.
+    assert_eq!(a.peak_uut_c, 40.0);
+    assert_eq!(a.peak_gold_c, 60.0);
     assert_eq!(a.peak_env_delta_c, -20.0);
 }
 

@@ -663,7 +663,7 @@ fn collect_blobs(
         let mut y_max = 0usize;
         let mut sum_x = 0.0f64;
         let mut sum_y = 0.0f64;
-        // The hottest (coldest) pixel and the pixel that differs most need not be the same one.
+        // The hottest pixel and the pixel that differs most need not be the same one.
         let mut temp_idx = pixels[0];
         let mut dev_idx = pixels[0];
 
@@ -675,7 +675,7 @@ fn collect_blobs(
             y_max = y_max.max(py);
             sum_x += px as f64;
             sum_y += py as f64;
-            if (uut[idx] * sign, delta[idx] * sign) > (uut[temp_idx] * sign, delta[temp_idx] * sign) {
+            if (uut[idx], delta[idx]) > (uut[temp_idx], delta[temp_idx]) {
                 temp_idx = idx;
             }
             if delta[idx] * sign > delta[dev_idx] * sign {
@@ -701,7 +701,12 @@ fn collect_blobs(
             .collect();
 
         // Capture and reference temperatures are read at one place so they can be compared; the
-        // deltas are the largest deviation anywhere in the area.
+        // deltas are the largest deviation anywhere in the area. A hot area is read where it is
+        // hottest, as the alarm needs. A cold one is read where it deviates most: its coldest pixel
+        // is often one that is cold in the reference too, which says nothing about the fault.
+        if polarity == AnomalyPolarity::Cold {
+            temp_idx = dev_idx;
+        }
         let peak_uut_c = uut[temp_idx];
         let peak_gold_c = gold[temp_idx];
         let peak_raw_delta_c = raw_delta[dev_idx];
