@@ -281,7 +281,8 @@ export function BoardEditor({
         hasReference: (x) => !!refFilesRef.current[x],
         busy: () => busyRef.current !== null,
         upload: (a) => uploadRef.current(a.path, a.side, a.scale),
-        unused: (a) => toast.show({ message: sRef.current.notUsed(a.fileName, a.path), tone: "info" }),
+        // "error" stays up longer, which a file path needs.
+        unused: (a) => toast.show({ message: sRef.current.notUsed(a.fileName, a.path), tone: "error" }),
         changed: setOffers,
       }),
   );
