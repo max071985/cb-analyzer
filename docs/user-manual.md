@@ -205,10 +205,10 @@ When inspection finishes, the stage displays the board and the right-hand panel 
 *Figure 4 — Hot fault in U1 Power IC (+25.2 °C beyond envelope, 53.9 °C peak), zoomed 3.0× with floating cursor readout and back-side link.*
 
 - **Headline:** The verdict. Read it before the list (table below).
-- **Global shift notice:** If the entire board is warmer or cooler than the reference (here `3.6 °C cooler`), a note reminds you to check ambient temperature and warm-up time.
+- **Global shift notice:** If the entire board is warmer or cooler than the reference (here `3.7 °C cooler`), a note reminds you to check ambient temperature and warm-up time.
 - **Caution notices:** Anything that limits what the result can tell you is shown under the headline (second table below).
 - **Findings list:** Click any row (or press `↑` / `↓`, or click a numbered box on the image) to select it. The stage smoothly zooms in on the finding (showing the `3.0×` reset chip in the top-left) and expands the row with:
-  - **Capture** peak temperature (`53.9 °C`), **Reference** peak (`31.2 °C`), and **Area** (`64 px`).
+  - **Capture** peak temperature (`53.9 °C`), **Reference** peak (`31.2 °C`), and **Area** (`65 px`).
   - Matched **Component zone** (`U1 Power IC`).
   - **Triage hints** (e.g., checking resistance-to-ground on adjacent rails for shorted MLCCs before replacing the hot IC).
   - **Through-board link** (`Also on the back: no. 1`) if the opposite side was also inspected and has a matching anomaly.
@@ -244,10 +244,10 @@ Use the floating pill bar at the bottom of the stage (or keys `1`–`5`) to swit
 | `5` | **Compare** | Interactive split-screen wipe between **Reference** (left) and **Capture** (right). |
 
 ![Difference layer and alignment details](screenshots/en/05-inspect-difference.png)
-*Figure 5 — Difference layer (−20 to +20 °C diverging scale) with expanded Alignment metrics (83% confidence, 49 of 53 matches, 1.18 px error).*
+*Figure 5 — Difference layer (−20 to +20 °C diverging scale) with expanded Alignment metrics (88% confidence, 49 of 53 matches, 1.18 px error).*
 
 - **Zoom & Pan:** Scroll the mouse wheel to zoom toward the cursor (up to `8×`), drag to pan, double-click or click the top-left `3.0×` chip to reset to `1×`.
-- **Alignment disclosure:** Expand **Alignment** in the right panel to inspect confidence (`83%`; not shown after **Align by hand**), inlier matches (`49 of 53`), reprojection error (`1.18 px`), scale (`1.122×`), rotation (`0.6°`), and shift (`10.0 px`). Its notes name what to move, for the camera or the board: *Shift camera left (or board right)*.
+- **Alignment disclosure:** Expand **Alignment** in the right panel to inspect confidence (`88%`; not shown after **Align by hand**), inlier matches (`49 of 53`), reprojection error (`1.18 px`), scale (`1.062×`), rotation (`0.4°`), and shift (`10.0 px`). Its notes name what to move, for the camera or the board: *Shift camera left (or board right)*.
 - **Recent disclosure:** Expand **Recent** to review the last inspections for this board. A result that was weak or not checked is marked *weak* or *not checked*, so its finding count is not mistaken for a clean one.
 
 ![Compare split-view layer](screenshots/en/06-inspect-compare.png)
