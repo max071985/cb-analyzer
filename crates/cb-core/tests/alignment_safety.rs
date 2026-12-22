@@ -329,3 +329,28 @@ fn a_double_resolution_capture_keeps_its_picture_size_without_a_lock() {
     let diff = mean_picture_diff(&aligned.aligned_uut_fov_rgb, &own);
     assert!(diff < 6.0, "warped picture differs by {diff}");
 }
+
+#[test]
+fn shift_guidance_names_opposite_directions_for_camera_and_board() {
+    let golden = sample(24);
+    for (move_x, move_y, expected) in [
+        (170i64, 0i64, "Shift camera right (or board left)"),
+        (-170, 0, "Shift camera left (or board right)"),
+        (0, 140, "Shift camera down (or board up)"),
+        (0, -140, "Shift camera up (or board down)"),
+    ] {
+        // The same capture with its photo content moved across the picture.
+        let mut uut = golden.clone();
+        let (w, h) = golden.visual_rgb.dimensions();
+        uut.visual_rgb = RgbImage::from_fn(w, h, |x, y| {
+            let (sx, sy) = (x as i64 - move_x, y as i64 - move_y);
+            if (0..w as i64).contains(&sx) && (0..h as i64).contains(&sy) {
+                *golden.visual_rgb.get_pixel(sx as u32, sy as u32)
+            } else {
+                Rgb([0, 0, 0])
+            }
+        });
+        let q = automatic(&golden, &uut).quality;
+        assert!(q.guidance.iter().any(|g| g == expected), "expected {expected}: {q:?}");
+    }
+}
