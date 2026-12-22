@@ -1,7 +1,7 @@
-use crate::align::AlignmentQuality;
+use crate::align::{AlignmentMethod, AlignmentQuality};
 use crate::flir::{CameraCalibration, ThermalFrame};
-use crate::uvc::CalibratedScale;
-use crate::profile::{BoardProfile, BoardSide, RectNorm};
+use crate::uvc::{CalibratedScale, UVC_CALIBRATED_CAMERA_MODEL, is_calibrated_video};
+use crate::profile::{AnomalyThresholds, BoardProfile, BoardSide, RectNorm};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -130,6 +130,35 @@ pub struct AnalysisReport {
     pub notices: Vec<AnalysisNotice>,
 }
 
+impl AnalysisReport {
+    /// The stored verdict, or the one derived from the report if it was saved without one.
+    pub fn effective_verdict(&self) -> Verdict {
+        self.verdict.unwrap_or_else(|| self.derive_verdict())
+    }
+
+    fn derive_verdict(&self) -> Verdict {
+        let compared = self.stats.valid_roi_pixels;
+        // Old reports have no total (0): the compared pixels are then all that is known.
+        let board_area =
+            self.stats.total_roi_pixels.max(compared) + self.stats.reference_gap_pixels;
+        if compared == 0 || compared * 2 < board_area {
+            // A fault that was found is never hidden behind "not checked".
+            return if self.alignment.passed && !self.anomalies.is_empty() {
+                Verdict::Suspects
+            } else {
+                Verdict::NotChecked
+            };
+        }
+        if !self.alignment.passed {
+            Verdict::Weak
+        } else if !self.anomalies.is_empty() {
+            Verdict::Suspects
+        } else {
+            Verdict::Clear
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThroughBoardMatch {
     pub front_anomaly_id: usize,
@@ -169,12 +198,12 @@ pub fn analyze_aligned_board_with(
     alignment: AlignmentQuality,
     side: BoardSide,
     profile: &BoardProfile,
-    _ctx: &AnalysisContext,
+    ctx: &AnalysisContext,
 ) -> AnalysisReport {
     let w = golden.thermal_width;
     let h = golden.thermal_height;
     let n = w * h;
-    let th = &profile.thresholds;
+    let th = &profile.thresholds.sanitized();
 
     let mut roi_mask = vec![false; n];
     let mut raw_delta_map = vec![f32::NAN; n];
@@ -183,6 +212,7 @@ pub fn analyze_aligned_board_with(
     let mut uut_vals = Vec::with_capacity(n);
 
     let mut total_roi_pixels = 0usize;
+    let mut reference_gap_pixels = 0usize;
     for y in 0..h {
         let ny = (y as f32 + 0.5) / h as f32;
         for x in 0..w {
@@ -200,6 +230,7 @@ pub fn analyze_aligned_board_with(
             }
             let g = golden.temp_c[idx];
             if !g.is_finite() {
+                reference_gap_pixels += 1;
                 continue;
             }
             total_roi_pixels += 1;
@@ -220,10 +251,14 @@ pub fn analyze_aligned_board_with(
     let r = th.spatial_tolerance_px as isize;
 
     let mut env_delta_map = vec![0.0f32; n];
+    let mut hot_delta = vec![0.0f32; n];
+    let mut cold_delta = vec![0.0f32; n];
+    let mut ref_max = vec![f32::NAN; n];
     let mut rel_vals = Vec::with_capacity(raw_vals.len());
-    let mut env_vals = Vec::with_capacity(raw_vals.len());
     let mut hot_mask = vec![false; n];
     let mut cold_mask = vec![false; n];
+    let uut_clip_c = ctx.uut_scale.map(clip_threshold_c);
+    let golden_clip_c = ctx.golden_scale.map(clip_threshold_c);
 
     for y in 0..h {
         for x in 0..w {
@@ -256,6 +291,7 @@ pub fn analyze_aligned_board_with(
                     }
                 }
             }
+            ref_max[idx] = g_max;
 
             let env_abs = interval_delta(u, g_min, g_max);
             let env_rel = interval_delta(u - median_delta, g_min, g_max);
@@ -264,51 +300,115 @@ pub fn analyze_aligned_board_with(
             } else {
                 env_rel
             };
-            env_delta_map[idx] = env_best;
-            env_vals.push(env_best);
+            hot_delta[idx] = env_abs.max(env_rel);
+            cold_delta[idx] = env_abs.min(env_rel);
 
-            let is_hot = env_abs >= th.hot_abs_delta_c
-                || env_rel >= th.hot_rel_delta_c
-                || u >= th.max_temp_alarm_c;
-            let is_cold = env_abs <= th.cold_abs_delta_c || env_rel <= th.cold_rel_delta_c;
+            // At the top of the scale the true value is this or more: it cannot be called cold.
+            let clipped = uut_clip_c.is_some_and(|c| u >= c);
+            let alarm = u >= th.max_temp_alarm_c;
+            let mut is_hot =
+                env_abs >= th.hot_abs_delta_c || env_rel >= th.hot_rel_delta_c || alarm;
+            let mut is_cold = !clipped
+                && (env_abs <= th.cold_abs_delta_c || env_rel <= th.cold_rel_delta_c);
 
-            if is_hot {
-                hot_mask[idx] = true;
+            // Both can only hold when the whole board is shifted, so that the absolute and the
+            // median-relative difference disagree. The shift has its own warning, so what sets
+            // this spot apart from the rest of the board wins. The absolute alarm always stays.
+            if is_hot && is_cold && !alarm {
+                if env_rel >= th.hot_rel_delta_c {
+                    is_cold = false;
+                } else {
+                    is_hot = false;
+                }
+            }
+
+            env_delta_map[idx] = if is_hot {
+                hot_delta[idx]
             } else if is_cold {
-                cold_mask[idx] = true;
+                cold_delta[idx]
+            } else if clipped {
+                env_best.max(0.0)
+            } else {
+                env_best
+            };
+            hot_mask[idx] = is_hot;
+            cold_mask[idx] = is_cold;
+        }
+    }
+
+    // Calibrated video: a connected area at the top of the scale is a suspect in itself, unless
+    // the reference tops out at the same place and nothing can be concluded.
+    let mut clipped_pixels = 0usize;
+    let mut clipped_spot = false;
+    if let Some(clip_c) = uut_clip_c {
+        let clipped: Vec<bool> = (0..n)
+            .map(|i| roi_mask[i] && aligned_uut_temp_c[i] >= clip_c)
+            .collect();
+        clipped_pixels = clipped.iter().filter(|c| **c).count();
+        let ref_at_top =
+            |i: usize| golden_clip_c.is_some_and(|c| ref_max[i] >= c);
+        let candidates: Vec<bool> = (0..n).map(|i| clipped[i] && !ref_at_top(i)).collect();
+
+        for mut group in connected_components(&candidates, w, h) {
+            // Warping blurs the outline of a hot part, and a half-pixel shift leaves its edge
+            // pixels near the halfway value. A neighbour a quarter of the way from the reference
+            // to the scale top counts towards the size; only a truly clipped pixel starts a group.
+            let mut edge = Vec::new();
+            for &i in &group {
+                for j in neighbors(i, w, h) {
+                    if roi_mask[j]
+                        && !clipped[j]
+                        && !ref_at_top(j)
+                        && aligned_uut_temp_c[j] >= ref_max[j] + (clip_c - ref_max[j]) / 4.0
+                    {
+                        edge.push(j);
+                    }
+                }
+            }
+            edge.sort_unstable();
+            edge.dedup();
+            group.extend(edge);
+            if group.len() < th.min_blob_pixels {
+                continue;
+            }
+            clipped_spot = true;
+            for i in group {
+                hot_mask[i] = true;
+                cold_mask[i] = false;
+                // A hotter reference must not turn a lower bound into a negative difference.
+                hot_delta[i] = hot_delta[i].max(0.0);
+                env_delta_map[i] = hot_delta[i];
             }
         }
     }
 
+    let env_vals: Vec<f32> = (0..n)
+        .filter(|&i| roi_mask[i])
+        .map(|i| env_delta_map[i])
+        .collect();
+
     let mut anomalies = Vec::new();
-    collect_blobs(
-        &hot_mask,
-        AnomalyPolarity::Hot,
-        w,
-        h,
-        side,
-        profile,
-        &golden.temp_c,
-        aligned_uut_temp_c,
-        &raw_delta_map,
-        &env_delta_map,
-        median_delta,
-        &mut anomalies,
-    );
-    collect_blobs(
-        &cold_mask,
-        AnomalyPolarity::Cold,
-        w,
-        h,
-        side,
-        profile,
-        &golden.temp_c,
-        aligned_uut_temp_c,
-        &raw_delta_map,
-        &env_delta_map,
-        median_delta,
-        &mut anomalies,
-    );
+    for (mask, polarity, delta) in [
+        (&hot_mask, AnomalyPolarity::Hot, &hot_delta),
+        (&cold_mask, AnomalyPolarity::Cold, &cold_delta),
+    ] {
+        collect_blobs(
+            mask,
+            polarity,
+            w,
+            h,
+            side,
+            profile,
+            th,
+            &golden.temp_c,
+            aligned_uut_temp_c,
+            &raw_delta_map,
+            delta,
+            median_delta,
+            uut_clip_c,
+            &mut anomalies,
+        );
+    }
 
     anomalies.sort_by(|a, b| {
         b.peak_env_delta_c
@@ -369,10 +469,30 @@ pub fn analyze_aligned_board_with(
         env_delta_max_c: env_max,
         global_shift_warning,
         roi_coverage_warning,
-        reference_gap_pixels: 0,
+        reference_gap_pixels,
     };
 
-    AnalysisReport {
+    let mut notices = Vec::new();
+    let board_area = total_roi_pixels + reference_gap_pixels;
+    if reference_gap_pixels > 0 && reference_gap_pixels * 100 >= board_area {
+        notices.push(AnalysisNotice::ReferenceGap {
+            pct: reference_gap_pixels as f32 * 100.0 / board_area as f32,
+        });
+    }
+    setting_notices(golden, ctx, &mut notices);
+    if let Some(scale) = ctx.uut_scale
+        && (clipped_pixels >= th.min_blob_pixels || clipped_spot)
+    {
+        notices.push(AnalysisNotice::ScaleClipped {
+            max_c: scale.max_c,
+            pixels: clipped_pixels,
+        });
+    }
+    if alignment.method == AlignmentMethod::ThermalOnly {
+        notices.push(AnalysisNotice::BoardNotVerified);
+    }
+
+    let mut report = AnalysisReport {
         profile_id: profile.id.clone(),
         side,
         golden_source: golden.source_name.clone(),
@@ -383,8 +503,82 @@ pub fn analyze_aligned_board_with(
         env_delta_map,
         raw_delta_map,
         verdict: None,
-        notices: Vec::new(),
+        notices,
+    };
+    report.verdict = Some(report.derive_verdict());
+    report
+}
+
+/// Lowest reading that counts as "at the top" of a calibrated-video scale. Video is 8-bit and the
+/// capture counts grey level 254 and above as clipped, one step of `span / 255` below the maximum;
+/// 0.01 °C absorbs the rounding in the stored file. The margin is kept this tight so that a merely
+/// warm part is never called clipped; the blur that warping adds at the outline of a clipped spot
+/// is handled by growing from the pixels above this line into their neighbours.
+fn clip_threshold_c(scale: CalibratedScale) -> f32 {
+    scale.max_c - (scale.max_c - scale.min_c) / 255.0 - 0.01
+}
+
+/// Warns when the two files were decoded with different settings. Calibrated video is left out:
+/// it is always stored with emissivity 1.0, and mixing capture methods has its own caution.
+fn setting_notices(golden: &ThermalFrame, ctx: &AnalysisContext, notices: &mut Vec<AnalysisNotice>) {
+    let Some(uut) = &ctx.uut_calibration else {
+        return;
+    };
+    if ctx.emissivity_overridden
+        || is_calibrated_video(golden)
+        || uut.camera_model == UVC_CALIBRATED_CAMERA_MODEL
+    {
+        return;
     }
+    let gold = &golden.calibration;
+    if (gold.emissivity - uut.emissivity).abs() > 0.01 + 1e-4 {
+        notices.push(AnalysisNotice::EmissivityMismatch {
+            golden: gold.emissivity,
+            uut: uut.emissivity,
+        });
+    }
+    if (gold.reflected_temp_k - uut.reflected_temp_k).abs() > 2.0 + 1e-3 {
+        notices.push(AnalysisNotice::ReflectedTempMismatch {
+            golden_c: gold.reflected_temp_k - 273.15,
+            uut_c: uut.reflected_temp_k - 273.15,
+        });
+    }
+}
+
+fn neighbors(idx: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
+    let (x, y) = ((idx % w) as isize, (idx / w) as isize);
+    (-1isize..=1)
+        .flat_map(move |dy| (-1isize..=1).map(move |dx| (x + dx, y + dy)))
+        .filter(move |&(nx, ny)| {
+            (nx, ny) != (x, y) && nx >= 0 && ny >= 0 && nx < w as isize && ny < h as isize
+        })
+        .map(move |(nx, ny)| ny as usize * w + nx as usize)
+}
+
+/// 8-connected groups of set pixels, in scan order of their first pixel.
+fn connected_components(mask: &[bool], w: usize, h: usize) -> Vec<Vec<usize>> {
+    let mut visited = vec![false; w * h];
+    let mut queue = VecDeque::new();
+    let mut groups = Vec::new();
+    for start in 0..w * h {
+        if !mask[start] || visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        queue.push_back(start);
+        let mut pixels = Vec::new();
+        while let Some(i) = queue.pop_front() {
+            pixels.push(i);
+            for j in neighbors(i, w, h) {
+                if mask[j] && !visited[j] {
+                    visited[j] = true;
+                    queue.push_back(j);
+                }
+            }
+        }
+        groups.push(pixels);
+    }
+    groups
 }
 
 /// Correlates front-side and back-side anomalies by mirroring back normalized X (`1.0 - x`).
@@ -444,142 +638,130 @@ fn collect_blobs(
     h: usize,
     side: BoardSide,
     profile: &BoardProfile,
+    th: &AnomalyThresholds,
     gold: &[f32],
     uut: &[f32],
     raw_delta: &[f32],
-    env_delta: &[f32],
+    delta: &[f32],
     median_delta: f32,
+    uut_clip_c: Option<f32>,
     out: &mut Vec<ThermalAnomaly>,
 ) {
-    let mut visited = vec![false; w * h];
-    let mut queue = VecDeque::new();
-
-    for sy in 0..h {
-        for sx in 0..w {
-            let start = sy * w + sx;
-            if !mask[start] || visited[start] {
-                continue;
-            }
-            visited[start] = true;
-            queue.push_back((sx, sy));
-            let mut pixels = Vec::new();
-
-            while let Some((cx, cy)) = queue.pop_front() {
-                pixels.push((cx, cy));
-                for dy in -1isize..=1 {
-                    let ny = cy as isize + dy;
-                    if ny < 0 || ny >= h as isize {
-                        continue;
-                    }
-                    for dx in -1isize..=1 {
-                        if dx == 0 && dy == 0 {
-                            continue;
-                        }
-                        let nx = cx as isize + dx;
-                        if nx < 0 || nx >= w as isize {
-                            continue;
-                        }
-                        let idx = ny as usize * w + nx as usize;
-                        if mask[idx] && !visited[idx] {
-                            visited[idx] = true;
-                            queue.push_back((nx as usize, ny as usize));
-                        }
-                    }
-                }
-            }
-
-            if pixels.len() < profile.thresholds.min_blob_pixels {
-                continue;
-            }
-
-            let mut x_min = w;
-            let mut y_min = h;
-            let mut x_max = 0usize;
-            let mut y_max = 0usize;
-            let mut sum_x = 0.0f64;
-            let mut sum_y = 0.0f64;
-            let mut best_idx = start;
-            let mut best_abs_env = -1.0f32;
-
-            for &(px, py) in &pixels {
-                x_min = x_min.min(px);
-                y_min = y_min.min(py);
-                x_max = x_max.max(px);
-                y_max = y_max.max(py);
-                sum_x += px as f64;
-                sum_y += py as f64;
-                let idx = py * w + px;
-                let ae = env_delta[idx].abs();
-                if ae > best_abs_env {
-                    best_abs_env = ae;
-                    best_idx = idx;
-                }
-            }
-
-            let cx_norm = (sum_x / pixels.len() as f64 + 0.5) as f32 / w as f32;
-            let cy_norm = (sum_y / pixels.len() as f64 + 0.5) as f32 / h as f32;
-
-            let blob_rect = RectNorm {
-                x: x_min as f32 / w as f32,
-                y: y_min as f32 / h as f32,
-                w: (x_max - x_min + 1) as f32 / w as f32,
-                h: (y_max - y_min + 1) as f32 / h as f32,
-            };
-
-            let matched_zones: Vec<String> = profile
-                .functional_zones
-                .iter()
-                .filter(|z| z.side == side && z.rect.intersects(&blob_rect))
-                .map(|z| z.name.clone())
-                .collect();
-
-            let peak_uut_c = uut[best_idx];
-            let peak_gold_c = gold[best_idx];
-            let peak_raw_delta_c = raw_delta[best_idx];
-            let peak_rel_delta_c = peak_raw_delta_c - median_delta;
-            let peak_env_delta_c = env_delta[best_idx];
-
-            let severity = match polarity {
-                AnomalyPolarity::Hot => {
-                    if peak_env_delta_c >= 12.0 || peak_uut_c >= profile.thresholds.max_temp_alarm_c {
-                        Severity::Critical
-                    } else if peak_env_delta_c >= 6.0 {
-                        Severity::Warning
-                    } else {
-                        Severity::Info
-                    }
-                }
-                AnomalyPolarity::Cold => {
-                    if peak_env_delta_c <= -8.0 {
-                        Severity::Critical
-                    } else if peak_env_delta_c <= -4.5 {
-                        Severity::Warning
-                    } else {
-                        Severity::Info
-                    }
-                }
-            };
-
-            let triage_hints = build_triage_hints(polarity, peak_uut_c, peak_env_delta_c, median_delta);
-
-            out.push(ThermalAnomaly {
-                id: 0,
-                polarity,
-                severity,
-                side,
-                area_px: pixels.len(),
-                bbox_thermal: (x_min, y_min, x_max, y_max),
-                centroid_norm: (cx_norm, cy_norm),
-                peak_uut_c,
-                peak_gold_c,
-                peak_raw_delta_c,
-                peak_rel_delta_c,
-                peak_env_delta_c,
-                matched_zones,
-                triage_hints,
-                at_scale_max: false,
-            });
+    // Makes "larger" mean "more extreme" for either polarity.
+    let sign = match polarity {
+        AnomalyPolarity::Hot => 1.0,
+        AnomalyPolarity::Cold => -1.0,
+    };
+    for pixels in connected_components(mask, w, h) {
+        if pixels.len() < th.min_blob_pixels {
+            continue;
         }
+
+        let mut x_min = w;
+        let mut y_min = h;
+        let mut x_max = 0usize;
+        let mut y_max = 0usize;
+        let mut sum_x = 0.0f64;
+        let mut sum_y = 0.0f64;
+        // The hottest (coldest) pixel and the pixel that differs most need not be the same one.
+        let mut temp_idx = pixels[0];
+        let mut dev_idx = pixels[0];
+
+        for &idx in &pixels {
+            let (px, py) = (idx % w, idx / w);
+            x_min = x_min.min(px);
+            y_min = y_min.min(py);
+            x_max = x_max.max(px);
+            y_max = y_max.max(py);
+            sum_x += px as f64;
+            sum_y += py as f64;
+            if (uut[idx] * sign, delta[idx] * sign) > (uut[temp_idx] * sign, delta[temp_idx] * sign) {
+                temp_idx = idx;
+            }
+            if delta[idx] * sign > delta[dev_idx] * sign {
+                dev_idx = idx;
+            }
+        }
+
+        let cx_norm = (sum_x / pixels.len() as f64 + 0.5) as f32 / w as f32;
+        let cy_norm = (sum_y / pixels.len() as f64 + 0.5) as f32 / h as f32;
+
+        let blob_rect = RectNorm {
+            x: x_min as f32 / w as f32,
+            y: y_min as f32 / h as f32,
+            w: (x_max - x_min + 1) as f32 / w as f32,
+            h: (y_max - y_min + 1) as f32 / h as f32,
+        };
+
+        let matched_zones: Vec<String> = profile
+            .functional_zones
+            .iter()
+            .filter(|z| z.side == side && z.rect.intersects(&blob_rect))
+            .map(|z| z.name.clone())
+            .collect();
+
+        // Capture and reference temperatures are read at one place so they can be compared; the
+        // deltas are the largest deviation anywhere in the area.
+        let peak_uut_c = uut[temp_idx];
+        let peak_gold_c = gold[temp_idx];
+        let peak_raw_delta_c = raw_delta[dev_idx];
+        let peak_rel_delta_c = peak_raw_delta_c - median_delta;
+        let peak_env_delta_c = delta[dev_idx];
+        let at_scale_max =
+            polarity == AnomalyPolarity::Hot && uut_clip_c.is_some_and(|c| peak_uut_c >= c);
+
+        let mut severity = match polarity {
+            AnomalyPolarity::Hot => {
+                if peak_env_delta_c >= 12.0 || peak_uut_c >= th.max_temp_alarm_c {
+                    Severity::Critical
+                } else if peak_env_delta_c >= 6.0 {
+                    Severity::Warning
+                } else {
+                    Severity::Info
+                }
+            }
+            AnomalyPolarity::Cold => {
+                if peak_env_delta_c <= -8.0 {
+                    Severity::Critical
+                } else if peak_env_delta_c <= -4.5 {
+                    Severity::Warning
+                } else {
+                    Severity::Info
+                }
+            }
+        };
+        if at_scale_max {
+            severity = severity.max(Severity::Warning);
+        }
+
+        let mut triage_hints =
+            build_triage_hints(polarity, peak_uut_c, peak_env_delta_c, median_delta);
+        if at_scale_max {
+            triage_hints.insert(
+                1,
+                format!(
+                    "The reading is at the top of the temperature scale: the part is at or above {peak_uut_c:.1}°C and may be far hotter. Retake with a higher scale maximum."
+                ),
+            );
+        }
+
+        out.push(ThermalAnomaly {
+            id: 0,
+            polarity,
+            severity,
+            side,
+            area_px: pixels.len(),
+            bbox_thermal: (x_min, y_min, x_max, y_max),
+            centroid_norm: (cx_norm, cy_norm),
+            peak_uut_c,
+            peak_gold_c,
+            peak_raw_delta_c,
+            peak_rel_delta_c,
+            peak_env_delta_c,
+            matched_zones,
+            triage_hints,
+            at_scale_max,
+        });
     }
 }
 
@@ -592,15 +774,20 @@ fn build_triage_hints(
     let mut hints = Vec::new();
     match polarity {
         AnomalyPolarity::Hot => {
-            hints.push(format!(
-                "Hotspot at {peak_uut_c:.1}°C ({peak_env_delta_c:+.1}°C above Golden envelope)."
-            ));
+            // The UI recognises the first line by how it starts.
+            hints.push(if peak_env_delta_c > 0.0 {
+                format!(
+                    "Hotspot at {peak_uut_c:.1}°C (up to {peak_env_delta_c:+.1}°C above Golden envelope)."
+                )
+            } else {
+                format!("Hotspot at {peak_uut_c:.1}°C.")
+            });
             hints.push("Check resistance-to-ground on adjacent rail (rule out shorted MLCC or downstream load before replacing hot IC/regulator).".into());
             hints.push("Verify whether heat is a primary fault or secondary current-limiting symptom.".into());
         }
         AnomalyPolarity::Cold => {
             hints.push(format!(
-                "Under-heated region at {peak_uut_c:.1}°C ({peak_env_delta_c:+.1}°C below Golden envelope)."
+                "Under-heated region at {peak_uut_c:.1}°C (down to {peak_env_delta_c:+.1}°C below Golden envelope)."
             ));
             hints.push("Verify input/output rail voltages, upstream fuses, enable pins, and MOSFET gates.".into());
             if median_delta < -3.0 {
