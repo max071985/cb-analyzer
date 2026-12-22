@@ -64,6 +64,8 @@ Missing optional colours are worked out from the others. Colours are `#rgb` or `
 - Keep the accent clearly different from `hot` and `cold`: the only strong colour on screen
   should mean temperature.
 - Aim for a contrast of 4.5 or more between `text` and `background`, `muted` and `surface`,
-  `hot` and `cold` on `surface`, and `onAccent` on `accent`. Settings marks a theme whose text
-  is below 4.5 as "Low contrast".
+  `hot` and `cold` on `surface`, and `onAccent` on `accent`. Settings marks a theme "Low contrast"
+  when `text`, `muted`, `hot`, `cold`, `ok` or `warn` is below 4.5 against the background or
+  surfaces, or `onAccent` is below 4.5 on `accent`. The app then adjusts those colours on screen
+  only, so they can be read; the theme file is not changed.
 - A file that cannot be read is skipped, never breaks the app. Settings lists it with the reason.
