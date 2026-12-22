@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod camera_watch;
+mod export;
+mod slot;
 pub mod themes;
 pub mod updater;
 pub mod watch;
@@ -7,17 +10,16 @@ pub mod watch;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use cb_core::flir::{decode_flir_rjpeg_bytes, read_capture_file};
 use cb_core::{
-    AlignmentMode, AlignmentResult, AnalysisReport, BoardProfile, BoardSide, LiveAlignmentScore,
+    AlignmentMode, AlignmentResult, AnalysisContext, AnalysisReport, CalibratedScale, BoardProfile, BoardSide, LiveAlignmentScore,
     ThermalFrame, ThroughBoardMatch, UvcCalibrationConfig, align_to_golden_with,
-    align_with_manual_points, analyze_aligned_board, build_calibrated_uvc_fff, cap_dimensions,
+    align_with_manual_points, analyze_aligned_board_with, build_calibrated_uvc_fff, cap_dimensions,
     correlate_front_back, encode_rgb_png_bytes, encode_rgba_png_bytes, recommended_render_scale,
     render_delta_image, render_edge_wireframe_rgba, render_heat_blend_rgb, render_thermal_image,
-    score_live_frame, write_comparison_report_html,
+    read_calibrated_scale, score_live_frame, write_comparison_report_html,
 };
 #[cfg(debug_assertions)]
 use cb_core::RectNorm;
-use cb_store::{InspectionRecord, ProfileRecord, Store};
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use cb_store::{BundlePreview, ImportPolicy, InspectionRecord, ProfileRecord, Store};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -44,7 +46,6 @@ fn validate_save_extension(path: &Path, allowed: &[&str], default_ext: &str, err
         Some(_) => Err(err_msg.to_string()),
     }
 }
-use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -52,19 +53,34 @@ use tauri::{AppHandle, Emitter, Manager, State};
 // ---------------------------------------------------------------------------------------
 // State and caches
 //
-// Lock order: the store lock and the cache lock are never held at the same time. Neither is
-// ever held across SIFT / alignment / PNG encoding / file decoding, so a slow or failing
-// alignment cannot block other commands.
+// Lock order: store, then cache. The store lock is never taken while the cache lock is held.
+// Whatever changes a board purges the cache before releasing the store lock, so a result that
+// is committed under the store lock cannot miss a change.
+//
+// Neither lock is held across SIFT / alignment / PNG encoding / capture decoding, so a slow or
+// failing alignment cannot block other commands.
 // ---------------------------------------------------------------------------------------
+
+const STALE_RESULT: &str =
+    "This result has been replaced or the board has changed. Inspect the capture again.";
+const CHANGED_DURING_INSPECTION: &str = "The reference or board settings changed during the \
+                                         inspection. Inspect the capture again.";
 
 /// One finished inspection, as the user is looking at it. Keeps the decoded capture so
 /// manual alignment and report export never have to re-read "the latest inspection".
 pub struct CachedInspection {
+    pub inspection_id: String,
     pub profile: BoardProfile,
     pub golden: Arc<ThermalFrame>,
     pub uut: Arc<ThermalFrame>,
     pub aligned: AlignmentResult,
     pub report: AnalysisReport,
+    /// The capture file as taken: a manual alignment is saved to history with it.
+    pub uut_bytes: Arc<[u8]>,
+    /// The mode the capture was inspected in.
+    pub mode: AlignmentMode,
+    pub golden_scale: Option<CalibratedScale>,
+    pub uut_scale: Option<CalibratedScale>,
 }
 
 type Key = (String, BoardSide);
@@ -73,6 +89,7 @@ struct GoldenEntry {
     blob: String,
     emissivity_bits: Option<u32>,
     frame: Arc<ThermalFrame>,
+    scale: Option<CalibratedScale>,
 }
 
 /// Inspection results and decoded references, both keyed by (board id, side).
@@ -80,25 +97,37 @@ struct GoldenEntry {
 pub struct Caches {
     inspections: HashMap<Key, Arc<CachedInspection>>,
     goldens: HashMap<Key, GoldenEntry>,
-    /// Bumped on every purge of a board. A command that started before a purge must not
-    /// store its (now stale) result afterwards.
-    generations: HashMap<String, u64>,
+    /// Bumped whenever what a result depends on changes. A command that started before a
+    /// bump must not store its (now stale) result afterwards.
+    generations: HashMap<Key, u64>,
 }
 
 impl Caches {
-    fn generation(&self, profile_id: &str) -> u64 {
-        self.generations.get(profile_id).copied().unwrap_or(0)
+    fn generation(&self, profile_id: &str, side: BoardSide) -> u64 {
+        self.generations
+            .get(&(profile_id.to_string(), side))
+            .copied()
+            .unwrap_or(0)
     }
 
-    fn bump(&mut self, profile_id: &str) {
-        *self.generations.entry(profile_id.to_string()).or_insert(0) += 1;
+    fn bump(&mut self, profile_id: &str, side: BoardSide) {
+        *self
+            .generations
+            .entry((profile_id.to_string(), side))
+            .or_insert(0) += 1;
     }
 
     /// Drops everything cached for a board (delete, import over it).
     pub fn purge_profile(&mut self, profile_id: &str) {
-        self.inspections.retain(|k, _| k.0 != profile_id);
         self.goldens.retain(|k, _| k.0 != profile_id);
-        self.bump(profile_id);
+        self.drop_inspections(profile_id);
+    }
+
+    /// Drops a board's results but keeps its decoded references (settings changed).
+    pub fn drop_inspections(&mut self, profile_id: &str) {
+        self.inspections.retain(|k, _| k.0 != profile_id);
+        self.bump(profile_id, BoardSide::Front);
+        self.bump(profile_id, BoardSide::Back);
     }
 
     /// Drops everything cached for one side of a board (new reference uploaded).
@@ -106,31 +135,21 @@ impl Caches {
         let key = (profile_id.to_string(), side);
         self.inspections.remove(&key);
         self.goldens.remove(&key);
-        self.bump(profile_id);
+        self.bump(profile_id, side);
     }
 
-    fn put_inspection(&mut self, generation: u64, side: BoardSide, c: CachedInspection) {
-        let id = c.profile.id.clone();
-        if self.generation(&id) == generation {
-            self.inspections.insert((id, side), Arc::new(c));
-        }
-    }
-}
-
-struct WatchHandle {
-    watcher: Option<RecommendedWatcher>,
-    stop: Arc<AtomicBool>,
-    join: Option<JoinHandle<()>>,
-}
-
-impl Drop for WatchHandle {
-    /// Stops event delivery, then waits for the settle thread (it exits within ~50 ms).
-    fn drop(&mut self) {
-        self.watcher.take();
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
-        }
+    /// The cached result for this board and side, only if it is the one named.
+    fn inspection(
+        &self,
+        profile_id: &str,
+        side: BoardSide,
+        inspection_id: &str,
+    ) -> Result<Arc<CachedInspection>, String> {
+        self.inspections
+            .get(&(profile_id.to_string(), side))
+            .filter(|c| c.inspection_id == inspection_id)
+            .cloned()
+            .ok_or_else(|| STALE_RESULT.to_string())
     }
 }
 
@@ -142,7 +161,10 @@ struct CameraWatchHandle {
 impl Drop for CameraWatchHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(j) = self.join.take() {
+        // A watch that ended by itself drops its handle from its own thread.
+        if let Some(j) = self.join.take()
+            && j.thread().id() != std::thread::current().id()
+        {
             let _ = j.join();
         }
     }
@@ -151,8 +173,8 @@ impl Drop for CameraWatchHandle {
 struct AppState {
     store: Mutex<Store>,
     cache: Mutex<Caches>,
-    watch: Mutex<Option<WatchHandle>>,
-    camera_watch: Mutex<Option<CameraWatchHandle>>,
+    watch: Mutex<slot::Slot<watch::Session>>,
+    camera_watch: Mutex<slot::Slot<CameraWatchHandle>>,
     data_dir: PathBuf,
     themes_dir: PathBuf,
 }
@@ -172,55 +194,79 @@ fn err_text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// A board's settings with its decoded reference for one side.
+struct Golden {
+    record: ProfileRecord,
+    frame: Arc<ThermalFrame>,
+    scale: Option<CalibratedScale>,
+}
+
 /// Board profile plus its decoded reference for `side`, cached by blob file name so live
 /// scoring does not re-read and re-decode the reference for every frame.
 fn load_golden(
-    state: &AppState,
+    store: &Mutex<Store>,
+    cache: &Mutex<Caches>,
     profile_id: &str,
     side: BoardSide,
-) -> Result<(ProfileRecord, Arc<ThermalFrame>), String> {
-    let (rec, path, blob) = {
-        let store = lock(&state.store);
-        let rec = store.get_profile(profile_id).map_err(err_text)?;
-        let blob = match side {
-            BoardSide::Front => rec.golden_front_file.clone(),
-            BoardSide::Back => rec.golden_back_file.clone(),
-        }
-        .ok_or_else(|| format!("This board has no {} reference yet", side_word(side)))?;
-        let path = store.blob_path(&blob).map_err(err_text)?;
-        (rec, path, blob)
-    };
-    let emissivity_bits = rec.profile.emissivity_override.map(f32::to_bits);
+) -> Result<Golden, String> {
     let key = (profile_id.to_string(), side);
-    let generation = {
-        let cache = lock(&state.cache);
+    let (record, path, blob, generation) = {
+        let store = lock(store);
+        let record = store.get_profile(profile_id).map_err(err_text)?;
+        let blob = golden_blob(&record, side)
+            .ok_or_else(|| format!("This board has no {} reference yet", side_word(side)))?;
+        let path = store.blob_path(&blob).map_err(err_text)?;
+        let cache = lock(cache);
         if let Some(e) = cache.goldens.get(&key)
             && e.blob == blob
-            && e.emissivity_bits == emissivity_bits
+            && e.emissivity_bits == record.profile.emissivity_override.map(f32::to_bits)
         {
-            return Ok((rec, e.frame.clone()));
+            let (frame, scale) = (e.frame.clone(), e.scale);
+            return Ok(Golden {
+                record,
+                frame,
+                scale,
+            });
         }
-        cache.generation(profile_id)
+        (record, path, blob, cache.generation(profile_id, side))
     };
-    let bytes = read_capture_file(&path).map_err(err_text)?;
-    let frame = Arc::new(
-        decode_flir_rjpeg_bytes(&bytes, blob.clone(), rec.profile.emissivity_override)
-            .map_err(err_text)?,
-    );
-    {
-        let mut cache = lock(&state.cache);
-        if cache.generation(profile_id) == generation {
-            cache.goldens.insert(
-                key,
-                GoldenEntry {
-                    blob,
-                    emissivity_bits,
-                    frame: frame.clone(),
-                },
-            );
-        }
+    let emissivity = record.profile.emissivity_override;
+    let decoded = read_capture_file(&path).map_err(err_text).and_then(|bytes| {
+        let frame =
+            decode_flir_rjpeg_bytes(&bytes, blob.clone(), emissivity).map_err(err_text)?;
+        Ok((Arc::new(frame), read_calibrated_scale(&bytes)))
+    });
+    let mut cache = lock(cache);
+    let current = cache.generation(profile_id, side) == generation;
+    let (frame, scale) = match decoded {
+        Ok(v) => v,
+        // The file was replaced under us: say that, not "file not found".
+        Err(_) if !current => return Err(CHANGED_DURING_INSPECTION.to_string()),
+        Err(e) => return Err(e),
+    };
+    if current {
+        cache.goldens.insert(
+            key,
+            GoldenEntry {
+                blob,
+                emissivity_bits: emissivity.map(f32::to_bits),
+                frame: frame.clone(),
+                scale,
+            },
+        );
     }
-    Ok((rec, frame))
+    Ok(Golden {
+        record,
+        frame,
+        scale,
+    })
+}
+
+fn golden_blob(record: &ProfileRecord, side: BoardSide) -> Option<String> {
+    match side {
+        BoardSide::Front => record.golden_front_file.clone(),
+        BoardSide::Back => record.golden_back_file.clone(),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -320,6 +366,7 @@ pub fn build_inspection_payload(
     aligned: &AlignmentResult,
     report: &AnalysisReport,
     forced_stand: bool,
+    parallax_offset: (f32, f32),
 ) -> Result<InspectionPayload, String> {
     let w = golden.thermal_width;
     let h = golden.thermal_height;
@@ -331,6 +378,10 @@ pub fn build_inspection_payload(
     let uut_img = render_thermal_image(&aligned.aligned_uut_temp_c, w, h, t_min, t_max, scale);
     let delta_img = render_delta_image(&report.env_delta_map, w, h, 20.0, scale);
     let blend_img = render_heat_blend_rgb(&aligned.aligned_uut_fov_rgb, report, w, h);
+    // The pictures manual alignment points refer to: the reference's field of view at the
+    // size `align_with_manual_points` works in, with the capture not warped.
+    let (fov_w, fov_h) = aligned.golden_fov_rgb.dimensions();
+    let raw_uut_img = uut.extract_thermal_fov_rgb(parallax_offset, fov_w, fov_h);
 
     Ok(InspectionPayload {
         report: report.clone(),
@@ -351,13 +402,29 @@ pub fn build_inspection_payload(
         golden_camera_model: golden.calibration.camera_model.clone(),
         forced_stand,
         inspection_id: String::new(),
-        uut_raw_fov_rgb_url: String::new(),
+        uut_raw_fov_rgb_url: to_data_url_rgb(&raw_uut_img)?,
     })
 }
 
 pub use cb_core::{effective_mode, is_calibrated_video};
 #[cfg(test)]
 use cb_core::UVC_CALIBRATED_CAMERA_MODEL;
+
+/// What analysis needs to know about the two captures beyond their temperatures.
+pub fn analysis_context(
+    uut: &ThermalFrame,
+    profile: &BoardProfile,
+    golden_scale: Option<CalibratedScale>,
+    uut_scale: Option<CalibratedScale>,
+) -> AnalysisContext {
+    AnalysisContext {
+        uut_calibration: Some(uut.calibration.clone()),
+        golden_scale,
+        uut_scale,
+        // Calibrated video is always decoded without the board's override.
+        emissivity_overridden: profile.emissivity_override.is_some() && !is_calibrated_video(uut),
+    }
+}
 
 /// Aligns `uut` to `golden` and analyses the result. Pure compute, no locks.
 pub fn compute_inspection(
@@ -367,18 +434,307 @@ pub fn compute_inspection(
     side: BoardSide,
     mode: AlignmentMode,
     allow_poor_match: bool,
+    ctx: &AnalysisContext,
 ) -> Result<(AlignmentResult, AnalysisReport), String> {
     let aligned =
         align_to_golden_with(golden, uut, profile, Some(mode), allow_poor_match).map_err(err_text)?;
-    let report = analyze_aligned_board(
+    let report = analyze_aligned_board_with(
         golden,
         &uut.source_name,
         &aligned.aligned_uut_temp_c,
         aligned.quality.clone(),
         side,
         profile,
+        ctx,
     );
     Ok((aligned, report))
+}
+
+// ---------------------------------------------------------------------------------------
+// Inspections
+// ---------------------------------------------------------------------------------------
+
+/// Saves a computed result to history and makes it the current one for its board and side,
+/// unless what it was computed from has changed since `generation` was read, or (for a manual
+/// alignment) the result it `supersedes` is no longer the current one.
+fn commit_inspection(
+    store: &Mutex<Store>,
+    cache: &Mutex<Caches>,
+    generation: u64,
+    supersedes: Option<&str>,
+    side: BoardSide,
+    mut inspection: CachedInspection,
+    mut payload: InspectionPayload,
+) -> Result<InspectionPayload, String> {
+    let key = (inspection.profile.id.clone(), side);
+    let store = lock(store);
+    {
+        let cache = lock(cache);
+        if cache.generation(&key.0, side) != generation {
+            return Err(CHANGED_DURING_INSPECTION.to_string());
+        }
+        if let Some(previous) = supersedes {
+            cache.inspection(&key.0, side, previous)?;
+        }
+    }
+    // The store lock is still held, so nothing can have changed between check and insert.
+    let record = store
+        .save_inspection(
+            &key.0,
+            side,
+            inspection.mode,
+            &inspection.uut_bytes,
+            &inspection.report,
+        )
+        .map_err(err_text)?;
+    inspection.inspection_id = record.id.clone();
+    payload.inspection_id = record.id;
+    lock(cache).inspections.insert(key, Arc::new(inspection));
+    Ok(payload)
+}
+
+struct InspectionRequest<'a> {
+    profile_id: &'a str,
+    side: BoardSide,
+    mode: AlignmentMode,
+    source_name: String,
+    uut_bytes: Vec<u8>,
+    allow_poor_match: bool,
+}
+
+fn run_inspection(
+    store: &Mutex<Store>,
+    cache: &Mutex<Caches>,
+    request: InspectionRequest<'_>,
+) -> Result<InspectionPayload, String> {
+    let side = request.side;
+    let generation = lock(cache).generation(request.profile_id, side);
+    let golden = load_golden(store, cache, request.profile_id, side)?;
+    let profile = golden.record.profile;
+
+    let uut = Arc::new(
+        decode_flir_rjpeg_bytes(
+            &request.uut_bytes,
+            request.source_name,
+            profile.emissivity_override,
+        )
+        .map_err(err_text)?,
+    );
+    let uut_scale = read_calibrated_scale(&request.uut_bytes);
+    let used = effective_mode(&golden.frame, &uut, request.mode);
+    let ctx = analysis_context(&uut, &profile, golden.scale, uut_scale);
+    let (aligned, report) = compute_inspection(
+        &golden.frame,
+        &uut,
+        &profile,
+        side,
+        used,
+        request.allow_poor_match,
+        &ctx,
+    )?;
+    let payload = build_inspection_payload(
+        &golden.frame,
+        &uut,
+        &aligned,
+        &report,
+        used != request.mode,
+        profile.parallax_offset,
+    )?;
+    let inspection = CachedInspection {
+        inspection_id: String::new(),
+        profile,
+        golden: golden.frame,
+        uut,
+        aligned,
+        report,
+        uut_bytes: request.uut_bytes.into(),
+        mode: used,
+        golden_scale: golden.scale,
+        uut_scale,
+    };
+    commit_inspection(store, cache, generation, None, side, inspection, payload)
+}
+
+fn manual_alignment(
+    store: &Mutex<Store>,
+    cache: &Mutex<Caches>,
+    inspection_id: &str,
+    profile_id: &str,
+    side: BoardSide,
+    uut_pts_norm: [(f32, f32); 4],
+    gold_pts_norm: [(f32, f32); 4],
+) -> Result<InspectionPayload, String> {
+    let (cached, generation) = {
+        let cache = lock(cache);
+        (
+            cache.inspection(profile_id, side, inspection_id)?,
+            cache.generation(profile_id, side),
+        )
+    };
+    let aligned = align_with_manual_points(
+        &cached.golden,
+        &cached.uut,
+        &cached.profile,
+        uut_pts_norm,
+        gold_pts_norm,
+    )
+    .map_err(err_text)?;
+    let ctx = analysis_context(
+        &cached.uut,
+        &cached.profile,
+        cached.golden_scale,
+        cached.uut_scale,
+    );
+    let report = analyze_aligned_board_with(
+        &cached.golden,
+        &cached.uut.source_name,
+        &aligned.aligned_uut_temp_c,
+        aligned.quality.clone(),
+        side,
+        &cached.profile,
+        &ctx,
+    );
+    let payload = build_inspection_payload(
+        &cached.golden,
+        &cached.uut,
+        &aligned,
+        &report,
+        false,
+        cached.profile.parallax_offset,
+    )?;
+    let inspection = CachedInspection {
+        inspection_id: String::new(),
+        profile: cached.profile.clone(),
+        golden: cached.golden.clone(),
+        uut: cached.uut.clone(),
+        aligned,
+        report,
+        uut_bytes: cached.uut_bytes.clone(),
+        mode: cached.mode,
+        golden_scale: cached.golden_scale,
+        uut_scale: cached.uut_scale,
+    };
+    commit_inspection(
+        store,
+        cache,
+        generation,
+        Some(inspection_id),
+        side,
+        inspection,
+        payload,
+    )
+}
+
+fn export_report(
+    cache: &Mutex<Caches>,
+    inspection_id: &str,
+    profile_id: &str,
+    side: BoardSide,
+    out_dir: &Path,
+    now: std::time::SystemTime,
+) -> Result<PathBuf, String> {
+    let cached = lock(cache).inspection(profile_id, side, inspection_id)?;
+    let folder = export::export_into_new_folder(
+        out_dir,
+        &cached.profile.name,
+        side_word(side),
+        now,
+        |dir| {
+            write_comparison_report_html(
+                dir,
+                &cached.golden,
+                &cached.aligned.aligned_uut_temp_c,
+                &cached.aligned.aligned_uut_fov_rgb,
+                &cached.report,
+                &cached.profile,
+            )
+            .map_err(err_text)
+        },
+    )?;
+    Ok(folder.join("report.html"))
+}
+
+// ---------------------------------------------------------------------------------------
+// Board changes
+// ---------------------------------------------------------------------------------------
+
+/// Everything in a profile that can change a result. Fields are blanked rather than listed,
+/// so a setting added later counts as affecting analysis until it is named here.
+fn analysis_settings(profile: &BoardProfile) -> serde_json::Value {
+    let mut p = profile.clone();
+    p.name.clear();
+    p.revision.clear();
+    p.alignment_mode = AlignmentMode::Handheld;
+    p.soak_time_s = 0;
+    p.expected_voltage_v = None;
+    p.current_limit_a = None;
+    for zone in p.exclusion_zones.iter_mut().chain(&mut p.functional_zones) {
+        zone.notes = None;
+    }
+    serde_json::to_value(p).unwrap_or_default()
+}
+
+fn save_board(
+    store: &Mutex<Store>,
+    cache: &Mutex<Caches>,
+    profile: &BoardProfile,
+) -> Result<ProfileRecord, String> {
+    let store = lock(store);
+    // A stored board that cannot be read counts as changed.
+    let changed = store
+        .get_profile(&profile.id)
+        .map_or(true, |old| {
+            analysis_settings(&old.profile) != analysis_settings(profile)
+        });
+    let record = store.upsert_profile(profile).map_err(err_text)?;
+    if changed {
+        lock(cache).drop_inspections(&profile.id);
+    }
+    Ok(record)
+}
+
+fn set_golden(
+    store: &Mutex<Store>,
+    cache: &Mutex<Caches>,
+    profile_id: &str,
+    side: BoardSide,
+    bytes: &[u8],
+) -> Result<(ProfileRecord, Arc<ThermalFrame>), String> {
+    let scale = read_calibrated_scale(bytes);
+    let store = lock(store);
+    let (record, frame) = store
+        .set_golden_rjpeg(profile_id, side, bytes)
+        .map_err(err_text)?;
+    let frame = Arc::new(frame);
+    let mut cache = lock(cache);
+    cache.purge_side(profile_id, side);
+    if let Some(blob) = golden_blob(&record, side) {
+        cache.goldens.insert(
+            (profile_id.to_string(), side),
+            GoldenEntry {
+                blob,
+                emissivity_bits: record.profile.emissivity_override.map(f32::to_bits),
+                frame: frame.clone(),
+                scale,
+            },
+        );
+    }
+    Ok((record, frame))
+}
+
+fn import_board(
+    store: &Mutex<Store>,
+    cache: &Mutex<Caches>,
+    bundle_path: &str,
+    policy: ImportPolicy,
+) -> Result<ProfileRecord, String> {
+    let store = lock(store);
+    let record = store
+        .import_profile_bundle_with(bundle_path, policy)
+        .map_err(err_text)?;
+    // An import can overwrite an existing board: drop whatever was cached for it.
+    lock(cache).purge_profile(&record.profile.id);
+    Ok(record)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -396,12 +752,13 @@ fn save_profile(
     profile: BoardProfile,
     state: State<'_, AppState>,
 ) -> Result<ProfileRecord, String> {
-    lock(&state.store).upsert_profile(&profile).map_err(err_text)
+    save_board(&state.store, &state.cache, &profile)
 }
 
 #[tauri::command]
 fn delete_profile(id: String, state: State<'_, AppState>) -> Result<(), String> {
-    let res = lock(&state.store).delete_profile(&id).map_err(err_text);
+    let store = lock(&state.store);
+    let res = store.delete_profile(&id).map_err(err_text);
     lock(&state.cache).purge_profile(&id);
     res
 }
@@ -414,28 +771,7 @@ fn upload_golden_from_path(
     state: State<'_, AppState>,
 ) -> Result<GoldenPreviewPayload, String> {
     let bytes = read_capture_file(Path::new(&file_path)).map_err(err_text)?;
-    let (record, frame) = lock(&state.store)
-        .set_golden_rjpeg(&profile_id, side, &bytes)
-        .map_err(err_text)?;
-    let frame = Arc::new(frame);
-    {
-        let mut cache = lock(&state.cache);
-        cache.purge_side(&profile_id, side);
-        let blob = match side {
-            BoardSide::Front => record.golden_front_file.clone(),
-            BoardSide::Back => record.golden_back_file.clone(),
-        };
-        if let Some(blob) = blob {
-            cache.goldens.insert(
-                (profile_id.clone(), side),
-                GoldenEntry {
-                    blob,
-                    emissivity_bits: record.profile.emissivity_override.map(f32::to_bits),
-                    frame: frame.clone(),
-                },
-            );
-        }
-    }
+    let (record, frame) = set_golden(&state.store, &state.cache, &profile_id, side, &bytes)?;
     build_golden_payload(record, side, &frame)
 }
 
@@ -445,8 +781,8 @@ fn get_golden_preview(
     side: BoardSide,
     state: State<'_, AppState>,
 ) -> Result<GoldenPreviewPayload, String> {
-    let (record, frame) = load_golden(&state, &profile_id, side)?;
-    build_golden_payload(record, side, &frame)
+    let golden = load_golden(&state.store, &state.cache, &profile_id, side)?;
+    build_golden_payload(golden.record, side, &golden.frame)
 }
 
 #[tauri::command(async)]
@@ -466,94 +802,38 @@ fn run_inspection_from_path(
         .unwrap_or("uut.jpg")
         .to_string();
 
-    let generation = lock(&state.cache).generation(&profile_id);
-    let (rec, golden) = load_golden(&state, &profile_id, side)?;
-    let profile = rec.profile;
-
-    let uut = Arc::new(
-        decode_flir_rjpeg_bytes(&uut_bytes, src_name, profile.emissivity_override)
-            .map_err(err_text)?,
-    );
-    let used = effective_mode(&golden, &uut, mode);
-    let (aligned, report) = compute_inspection(
-        &golden,
-        &uut,
-        &profile,
-        side,
-        used,
-        allow_poor_match.unwrap_or(false),
-    )?;
-
-    lock(&state.store)
-        .save_inspection(&profile_id, side, used, &uut_bytes, &report)
-        .map_err(err_text)?;
-
-    let payload = build_inspection_payload(&golden, &uut, &aligned, &report, used != mode)?;
-    lock(&state.cache).put_inspection(
-        generation,
-        side,
-        CachedInspection {
-            profile,
-            golden,
-            uut,
-            aligned,
-            report,
+    run_inspection(
+        &state.store,
+        &state.cache,
+        InspectionRequest {
+            profile_id: &profile_id,
+            side,
+            mode,
+            source_name: src_name,
+            uut_bytes,
+            allow_poor_match: allow_poor_match.unwrap_or(false),
         },
-    );
-    Ok(payload)
+    )
 }
 
 #[tauri::command(async)]
 fn run_manual_alignment(
+    inspection_id: String,
     profile_id: String,
     side: BoardSide,
     uut_pts_norm: [(f32, f32); 4],
     gold_pts_norm: [(f32, f32); 4],
     state: State<'_, AppState>,
 ) -> Result<InspectionPayload, String> {
-    let (cached, generation) = {
-        let cache = lock(&state.cache);
-        (
-            cache.inspections.get(&(profile_id.clone(), side)).cloned(),
-            cache.generation(&profile_id),
-        )
-    };
-    let cached = cached.ok_or_else(|| {
-        format!(
-            "There is no {} capture to align. Choose a capture first",
-            side_word(side)
-        )
-    })?;
-
-    let aligned = align_with_manual_points(
-        &cached.golden,
-        &cached.uut,
-        &cached.profile,
+    manual_alignment(
+        &state.store,
+        &state.cache,
+        &inspection_id,
+        &profile_id,
+        side,
         uut_pts_norm,
         gold_pts_norm,
     )
-    .map_err(err_text)?;
-    let report = analyze_aligned_board(
-        &cached.golden,
-        &cached.uut.source_name,
-        &aligned.aligned_uut_temp_c,
-        aligned.quality.clone(),
-        side,
-        &cached.profile,
-    );
-    let payload = build_inspection_payload(&cached.golden, &cached.uut, &aligned, &report, false)?;
-    lock(&state.cache).put_inspection(
-        generation,
-        side,
-        CachedInspection {
-            profile: cached.profile.clone(),
-            golden: cached.golden.clone(),
-            uut: cached.uut.clone(),
-            aligned,
-            report,
-        },
-    );
-    Ok(payload)
 }
 
 #[tauri::command]
@@ -566,27 +846,21 @@ fn correlate_sides(
 
 #[tauri::command(async)]
 fn export_html_report(
+    inspection_id: String,
     profile_id: String,
     side: BoardSide,
     out_dir: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let cached = lock(&state.cache)
-        .inspections
-        .get(&(profile_id, side))
-        .cloned()
-        .ok_or_else(|| "Choose a capture before exporting a report".to_string())?;
-    let out_path = PathBuf::from(&out_dir);
-    write_comparison_report_html(
-        &out_path,
-        &cached.golden,
-        &cached.aligned.aligned_uut_temp_c,
-        &cached.aligned.aligned_uut_fov_rgb,
-        &cached.report,
-        &cached.profile,
+    export_report(
+        &state.cache,
+        &inspection_id,
+        &profile_id,
+        side,
+        Path::new(&out_dir),
+        std::time::SystemTime::now(),
     )
-    .map_err(err_text)?;
-    Ok(out_path.join("report.html").display().to_string())
+    .map(|p| p.display().to_string())
 }
 
 #[tauri::command(async)]
@@ -602,18 +876,27 @@ fn export_profile_bundle(
 }
 
 #[tauri::command(async)]
-fn import_profile_bundle(
+fn preview_profile_bundle(
     bundle_path: String,
     state: State<'_, AppState>,
+) -> Result<BundlePreview, String> {
+    lock(&state.store)
+        .preview_profile_bundle(&bundle_path)
+        .map_err(err_text)
+}
+
+#[tauri::command(async)]
+fn import_profile_bundle(
+    bundle_path: String,
+    policy: ImportPolicy,
+    state: State<'_, AppState>,
 ) -> Result<ProfileRecord, String> {
-    let rec = lock(&state.store)
-        .import_profile_bundle(&bundle_path)
-        .map_err(err_text);
-    // An import can overwrite an existing board: drop whatever was cached for it.
-    if let Ok(rec) = &rec {
-        lock(&state.cache).purge_profile(&rec.profile.id);
-    }
-    rec
+    import_board(&state.store, &state.cache, &bundle_path, policy)
+}
+
+#[tauri::command(async)]
+fn list_unreadable_boards(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    lock(&state.store).unreadable_profiles().map_err(err_text)
 }
 
 #[tauri::command(async)]
@@ -629,8 +912,8 @@ fn score_live_frame_b64(
     }
     let raw_b64 = jpeg_b64.split(',').next_back().unwrap_or(&jpeg_b64);
     let img_bytes = B64.decode(raw_b64).map_err(err_text)?;
-    let (rec, golden) = load_golden(&state, &profile_id, side)?;
-    score_live_frame(&golden, &img_bytes, &rec.profile, mode).map_err(err_text)
+    let golden = load_golden(&state.store, &state.cache, &profile_id, side)?;
+    score_live_frame(&golden.frame, &img_bytes, &golden.record.profile, mode).map_err(err_text)
 }
 
 #[tauri::command(async)]
@@ -640,56 +923,48 @@ fn start_watch_folder(
     state: State<'_, AppState>,
 ) -> Result<watch::FolderSummary, String> {
     let path = PathBuf::from(&folder_path);
+    // Taken before the folder is touched, so that a stop during a slow look at it wins.
+    let ticket = lock(&state.watch).begin();
     if !path.is_dir() {
         return Err(format!("Not a folder: {folder_path}"));
     }
     let summary = watch::scan_folder(&path);
-    let (tx, rx) = channel::<PathBuf>();
-    let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-        if let Ok(event) = res
-            && matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_))
-        {
-            for p in event.paths {
-                let _ = tx.send(p);
-            }
-        }
-    })
-    .map_err(err_text)?;
-    watcher
-        .watch(&path, RecursiveMode::NonRecursive)
-        .map_err(err_text)?;
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop2 = stop.clone();
-    let join = std::thread::Builder::new()
-        .name("cb-watch".into())
-        .spawn(move || {
-            watch::run_loop(
-                rx,
-                &stop2,
-                |p| {
-                    let _ = app_handle.emit("flir-file-detected", p.display().to_string());
-                },
-                watch::QUIET,
-            );
-        })
-        .map_err(err_text)?;
-
-    let new = WatchHandle {
-        watcher: Some(watcher),
-        stop,
-        join: Some(join),
-    };
-    let old = lock(&state.watch).replace(new);
-    drop(old); // joins the previous settle thread, outside the lock
+    let file_app = app_handle.clone();
+    let old = lock(&state.watch).install_if_current(ticket, || {
+        watch::Session::start(
+            &path,
+            watch::QUIET,
+            move |p| {
+                let _ = file_app.emit("flir-file-detected", p.display().to_string());
+            },
+            move |message| {
+                let state = app_handle.state::<AppState>();
+                let handle = lock(&state.watch).finish(ticket);
+                if handle.is_some() {
+                    let event = WatchStoppedEvent {
+                        path: folder_path,
+                        message,
+                    };
+                    let _ = app_handle.emit("flir-watch-stopped", event);
+                }
+            },
+        )
+    })?;
+    drop(old); // joins the previous watch thread, outside the lock
     Ok(summary)
 }
 
 #[tauri::command(async)]
 fn stop_watch_folder(state: State<'_, AppState>) -> Result<(), String> {
-    let old = lock(&state.watch).take();
+    let old = lock(&state.watch).stop();
     drop(old);
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchStoppedEvent {
+    pub path: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -709,6 +984,8 @@ pub struct ImportedCameraCapture {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CameraCaptureEvent {
+    /// The ID given to `start_camera_watch`; `device_id` differs after a reconnect.
+    pub watched_device_id: String,
     pub device_id: String,
     pub object_id: String,
     pub file_name: String,
@@ -738,15 +1015,14 @@ fn write_exact_capture(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-fn download_and_validate_capture(
-    device_id: &str,
-    object_id: &str,
+/// Checks a capture read from the camera and stores it.
+fn store_camera_capture(
+    bytes: &[u8],
     file_name: &str,
     imports_dir: &Path,
     save_to_path: Option<&Path>,
 ) -> Result<ImportedCameraCapture, String> {
-    let bytes = cb_camera::read_capture_bytes(device_id, object_id).map_err(err_text)?;
-    let frame = decode_flir_rjpeg_bytes(&bytes, file_name.to_string(), None).map_err(err_text)?;
+    let frame = decode_flir_rjpeg_bytes(bytes, file_name.to_string(), None).map_err(err_text)?;
     let local_path = match save_to_path {
         Some(target) => {
             let validated = validate_save_extension(
@@ -755,9 +1031,9 @@ fn download_and_validate_capture(
                 "jpg",
                 "Radiometric captures must be saved as .jpg, .jpeg, or .fff.",
             )?;
-            write_exact_capture(&validated, &bytes)?
+            write_exact_capture(&validated, bytes)?
         }
-        None => cb_camera::write_unique_capture(imports_dir, file_name, &bytes).map_err(err_text)?,
+        None => cb_camera::write_unique_capture(imports_dir, file_name, bytes).map_err(err_text)?,
     };
     Ok(ImportedCameraCapture {
         local_path: local_path.display().to_string(),
@@ -777,25 +1053,79 @@ fn list_flir_cameras() -> Result<Vec<cb_camera::CameraDeviceInfo>, String> {
     cb_camera::list_cameras().map_err(err_text)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CameraCaptureList {
+    pub items: Vec<cb_camera::CameraCaptureItem>,
+    /// The camera holds, or may hold, more than is listed.
+    pub truncated: bool,
+}
+
+impl From<cb_camera::CaptureListing> for CameraCaptureList {
+    fn from(listing: cb_camera::CaptureListing) -> Self {
+        Self {
+            truncated: listing.truncated || listing.incomplete,
+            items: listing.items,
+        }
+    }
+}
+
 #[tauri::command(async)]
 fn list_flir_camera_captures(
     device_id: String,
     limit: Option<usize>,
-) -> Result<Vec<cb_camera::CameraCaptureItem>, String> {
-    cb_camera::list_captures(&device_id, limit).map_err(err_text)
+) -> Result<CameraCaptureList, String> {
+    let cameras = cb_camera::list_cameras().map_err(err_text)?;
+    camera_watch::require_flir(&cameras, &device_id)?;
+    cb_camera::list_captures_detailed(&device_id, limit)
+        .map(CameraCaptureList::from)
+        .map_err(err_text)
+}
+
+/// What the interface knows about a listed file, if it sent enough to verify it.
+fn listed_item(
+    object_id: &str,
+    file_name: &str,
+    folder_path: Option<String>,
+    size_bytes: Option<u64>,
+    modified_epoch_ms: Option<i64>,
+) -> Option<cb_camera::CameraCaptureItem> {
+    Some(cb_camera::CameraCaptureItem {
+        object_id: object_id.to_string(),
+        file_name: file_name.to_string(),
+        folder_path: folder_path.unwrap_or_default(),
+        size_bytes: size_bytes?,
+        modified_epoch_ms,
+    })
 }
 
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 fn import_flir_camera_capture(
     device_id: String,
     object_id: String,
     file_name: String,
     save_to_path: Option<String>,
+    folder_path: Option<String>,
+    size_bytes: Option<u64>,
+    modified_epoch_ms: Option<i64>,
     state: State<'_, AppState>,
 ) -> Result<ImportedCameraCapture, String> {
     let imports_dir = state.data_dir.join("camera-imports");
     let target = save_to_path.as_deref().map(Path::new);
-    download_and_validate_capture(&device_id, &object_id, &file_name, &imports_dir, target)
+    let listed = listed_item(
+        &object_id,
+        &file_name,
+        folder_path,
+        size_bytes,
+        modified_epoch_ms,
+    );
+    let bytes = match &listed {
+        // Object IDs get reused: make sure this one still names the listed file.
+        Some(item) => cb_camera::read_capture_checked(&device_id, item),
+        None => cb_camera::read_capture_bytes(&device_id, &object_id),
+    }
+    .map_err(err_text)?;
+    store_camera_capture(&bytes, &file_name, &imports_dir, target)
 }
 
 #[tauri::command(async)]
@@ -817,93 +1147,77 @@ fn sleep_checking_stop(stop: &AtomicBool, total: std::time::Duration) -> bool {
     stop.load(Ordering::Relaxed)
 }
 
+struct UsbCamera {
+    imports_dir: PathBuf,
+}
+
+impl camera_watch::Camera for UsbCamera {
+    fn cameras(&self) -> Result<Vec<cb_camera::CameraDeviceInfo>, String> {
+        cb_camera::list_cameras().map_err(err_text)
+    }
+
+    fn list(&self, device_id: &str) -> Result<cb_camera::CaptureListing, String> {
+        cb_camera::list_captures_detailed(device_id, None).map_err(err_text)
+    }
+
+    fn import(
+        &self,
+        device_id: &str,
+        item: &cb_camera::CameraCaptureItem,
+    ) -> Result<ImportedCameraCapture, String> {
+        let bytes = cb_camera::read_capture_checked(device_id, item).map_err(err_text)?;
+        store_camera_capture(&bytes, &item.file_name, &self.imports_dir, None)
+    }
+}
+
 #[tauri::command(async)]
 fn start_camera_watch(
     device_id: String,
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let imports_dir = state.data_dir.join("camera-imports");
-    let initial = cb_camera::list_captures(&device_id, None).map_err(err_text)?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop2 = stop.clone();
-
-    let join = std::thread::Builder::new()
-        .name("cb-camera-watch".into())
-        .spawn(move || {
-            let mut active_device_id = device_id;
-            let mut tracker = cb_camera::CaptureDiffTracker::new();
-            tracker.seed(&initial);
-            let mut retries: HashMap<String, u8> = HashMap::new();
-
-            while !sleep_checking_stop(&stop2, std::time::Duration::from_millis(750)) {
-                let items = match cb_camera::list_captures(&active_device_id, None) {
-                    Ok(v) => v,
-                    Err(_) => {
-                        if let Ok(cams) = cb_camera::list_cameras()
-                            && let Some(flir) = cams.into_iter().find(|c| c.is_flir)
-                            && flir.device_id != active_device_id
-                        {
-                            active_device_id = flir.device_id;
-                            continue;
-                        }
-                        if sleep_checking_stop(&stop2, std::time::Duration::from_millis(750)) {
-                            break;
-                        }
-                        continue;
+    let camera = UsbCamera {
+        imports_dir: state.data_dir.join("camera-imports"),
+    };
+    let watched = UsbCamera {
+        imports_dir: camera.imports_dir.clone(),
+    };
+    camera_watch::start(&state.camera_watch, &camera, &device_id, |ticket, mut watch| {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let join = std::thread::Builder::new()
+            .name("cb-camera-watch".into())
+            .spawn(move || {
+                let wait =
+                    || sleep_checking_stop(&stop2, std::time::Duration::from_millis(750));
+                watch.run(&watched, &stop2, wait, &mut |report| match report {
+                    camera_watch::Report::Capture(event) => {
+                        let _ = app_handle.emit("flir-camera-capture", event);
                     }
-                };
-                for item in tracker.update(&items) {
-                    if stop2.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    match download_and_validate_capture(
-                        &active_device_id,
-                        &item.object_id,
-                        &item.file_name,
-                        &imports_dir,
-                        None,
-                    ) {
-                        Ok(imported) => {
-                            retries.remove(&item.object_id);
-                            tracker.mark_handled(&item);
-                            let _ = app_handle.emit(
-                                "flir-camera-capture",
-                                CameraCaptureEvent {
-                                    device_id: active_device_id.clone(),
-                                    object_id: item.object_id,
-                                    file_name: imported.file_name,
-                                    local_path: imported.local_path,
-                                    size_bytes: imported.size_bytes,
-                                    camera_model: imported.camera_model,
-                                },
-                            );
-                        }
-                        Err(_) => {
-                            let tries = retries.entry(item.object_id.clone()).or_insert(0);
-                            *tries += 1;
-                            if *tries >= 3 {
-                                retries.remove(&item.object_id);
-                                tracker.mark_handled(&item);
+                    camera_watch::Report::Error(event) => {
+                        if event.fatal {
+                            let state = app_handle.state::<AppState>();
+                            let handle = lock(&state.camera_watch).finish(ticket);
+                            // Stopped or replaced meanwhile: nothing to tell.
+                            if handle.is_none() {
+                                return;
                             }
                         }
+                        let _ = app_handle.emit("flir-camera-watch-error", event);
                     }
-                }
-            }
+                });
+            })
+            .map_err(err_text)?;
+        Ok(CameraWatchHandle {
+            stop,
+            join: Some(join),
         })
-        .map_err(err_text)?;
-
-    let old = lock(&state.camera_watch).replace(CameraWatchHandle {
-        stop,
-        join: Some(join),
-    });
-    drop(old);
-    Ok(())
+    })
 }
 
 #[tauri::command(async)]
 fn stop_camera_watch(state: State<'_, AppState>) -> Result<(), String> {
-    let old = lock(&state.camera_watch).take();
+    let old = lock(&state.camera_watch).stop();
     drop(old);
     Ok(())
 }
@@ -1021,6 +1335,18 @@ fn export_theme(theme: themes::ThemeDef, out_path: String) -> Result<String, Str
         .map(|p| p.display().to_string())
 }
 
+/// Turns a canonicalized Windows path (`\\?\…`) into the form the shell understands.
+fn shell_path(canonical: &str) -> String {
+    if let Some(share) = canonical.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{share}")
+    } else {
+        canonical
+            .strip_prefix(r"\\?\")
+            .unwrap_or(canonical)
+            .to_string()
+    }
+}
+
 #[tauri::command]
 fn open_manual(locale: String, app: AppHandle) -> Result<String, String> {
     let filename = if locale == "ru" {
@@ -1057,16 +1383,18 @@ fn open_manual(locale: String, app: AppHandle) -> Result<String, String> {
     {
         return Err("Invalid manual file type.".to_string());
     }
-    let raw = path.display().to_string();
-    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string();
+    let clean = shell_path(&path.display().to_string());
 
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // This entry point takes Unicode and network paths. A Windows path cannot contain a
+        // quote, so quoting it by hand is safe.
         std::process::Command::new(updater::system_rundll32_path())
             .creation_flags(CREATE_NO_WINDOW)
-            .args(["url.dll,FileProtocolHandler", &clean])
+            .arg("shell32.dll,ShellExec_RunDLL")
+            .raw_arg(format!("\"{clean}\""))
             .spawn()
             .map_err(err_text)?;
     }
@@ -1189,6 +1517,13 @@ fn save_snapshot_b64(data_url_b64: String, out_path: String) -> Result<String, S
     Ok(written.display().to_string())
 }
 
+/// A copy that keeps its data next to the executable.
+fn is_portable(exe_dir: &Path) -> bool {
+    exe_dir.join("portable.txt").exists()
+        || exe_dir.join("cb-analyzer-portable").exists()
+        || exe_dir.join("data").join("cb_analyzer.db").exists()
+}
+
 fn resolve_data_dir_from(
     env_override: Option<PathBuf>,
     exe_dir: Option<&Path>,
@@ -1198,9 +1533,7 @@ fn resolve_data_dir_from(
         return dir;
     }
     if let Some(ed) = exe_dir
-        && (ed.join("portable.txt").exists()
-            || ed.join("cb-analyzer-portable").exists()
-            || ed.join("data").join("cb_analyzer.db").exists())
+        && is_portable(ed)
     {
         return ed.join("data");
     }
@@ -1266,7 +1599,10 @@ fn seed_bundled_themes(app: &AppHandle, themes_dir: &Path) {
 
 #[cfg(debug_assertions)]
 fn preload_default_profile_if_empty(store: &Store) {
-    if !store.list_profiles().map(|v| v.is_empty()).unwrap_or(false) {
+    // Boards that cannot be read are still the user's boards.
+    let empty = store.list_profiles().is_ok_and(|v| v.is_empty())
+        && store.unreadable_profiles().is_ok_and(|v| v.is_empty());
+    if !empty {
         return;
     }
     let candidates = [
@@ -1305,6 +1641,28 @@ fn preload_default_profile_if_empty(store: &Store) {
     }
 }
 
+fn database_error_text(data_dir: &Path, reason: &str) -> String {
+    let dir = data_dir.display();
+    format!(
+        "CB Analyzer cannot open its database and will close.\n\n\
+         Data folder: {dir}\nReason: {reason}\n\n\
+         Программа CB Analyzer не смогла открыть базу данных и будет закрыта.\n\n\
+         Папка данных: {dir}\nПричина: {reason}"
+    )
+}
+
+/// Without this the app vanishes at startup. `rfd` is used directly because a blocking call
+/// of the dialog plugin hangs on the main thread.
+fn show_startup_error(text: &str) {
+    eprintln!("{text}");
+    #[cfg(windows)]
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("CB Analyzer")
+        .set_description(text)
+        .show();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1313,14 +1671,20 @@ pub fn run() {
             let data_dir = resolve_data_dir(app.handle());
             let themes_dir = data_dir.join("themes");
             seed_bundled_themes(app.handle(), &themes_dir);
-            let store = Store::open(&data_dir)?;
+            let store = match Store::open(&data_dir) {
+                Ok(store) => store,
+                Err(e) => {
+                    show_startup_error(&database_error_text(&data_dir, &e.to_string()));
+                    std::process::exit(1);
+                }
+            };
             #[cfg(debug_assertions)]
             preload_default_profile_if_empty(&store);
             app.manage(AppState {
                 store: Mutex::new(store),
                 cache: Mutex::new(Caches::default()),
-                watch: Mutex::new(None),
-                camera_watch: Mutex::new(None),
+                watch: Mutex::new(slot::Slot::default()),
+                camera_watch: Mutex::new(slot::Slot::default()),
                 data_dir,
                 themes_dir,
             });
@@ -1337,7 +1701,9 @@ pub fn run() {
             correlate_sides,
             export_html_report,
             export_profile_bundle,
+            preview_profile_bundle,
             import_profile_bundle,
+            list_unreadable_boards,
             score_live_frame_b64,
             start_watch_folder,
             stop_watch_folder,
@@ -1521,5 +1887,476 @@ mod tests {
         let t1 = unique_tmp_path(&dir, "shot.png");
         let t2 = unique_tmp_path(&dir, "shot.png");
         assert_ne!(t1, t2);
+    }
+}
+
+#[cfg(test)]
+mod result_tests {
+    use super::*;
+
+    const W: usize = 160;
+    const H: usize = 120;
+    const CORNERS: [(f32, f32); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    const INSET: [(f32, f32); 4] = [(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)];
+
+    struct Db {
+        dir: PathBuf,
+        store: Mutex<Store>,
+        cache: Mutex<Caches>,
+    }
+
+    impl Drop for Db {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn tmp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "cbdesktop-result-{}-{}-{name}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn capture(hot: f32) -> Vec<u8> {
+        let mut temps: Vec<f32> = (0..W * H)
+            .map(|i| 30.0 + (i % W) as f32 * 0.05 + (i / W) as f32 * 0.03)
+            .collect();
+        for y in 50..62 {
+            for x in 70..82 {
+                temps[y * W + x] += hot;
+            }
+        }
+        cb_core::encode_calibrated_fff_bytes(&temps, W, H, "FLIR C5").unwrap()
+    }
+
+    fn profile() -> BoardProfile {
+        BoardProfile {
+            id: "board-1".into(),
+            name: "Board".into(),
+            alignment_mode: AlignmentMode::Fixed,
+            ..Default::default()
+        }
+    }
+
+    fn db(name: &str) -> Db {
+        let dir = tmp_dir(name);
+        let db = Db {
+            store: Mutex::new(Store::open(&dir).unwrap()),
+            cache: Mutex::new(Caches::default()),
+            dir,
+        };
+        save_board(&db.store, &db.cache, &profile()).unwrap();
+        set_golden(&db.store, &db.cache, "board-1", BoardSide::Front, &capture(0.0)).unwrap();
+        db
+    }
+
+    fn inspect(db: &Db) -> InspectionPayload {
+        run_inspection(
+            &db.store,
+            &db.cache,
+            InspectionRequest {
+                profile_id: "board-1",
+                side: BoardSide::Front,
+                mode: AlignmentMode::Fixed,
+                source_name: "uut.fff".into(),
+                uut_bytes: capture(20.0),
+                allow_poor_match: false,
+            },
+        )
+        .unwrap()
+    }
+
+    fn history(db: &Db) -> Vec<InspectionRecord> {
+        lock(&db.store).list_inspections("board-1", 100).unwrap()
+    }
+
+    fn manual(db: &Db, id: &str) -> Result<InspectionPayload, String> {
+        manual_alignment(
+            &db.store,
+            &db.cache,
+            id,
+            "board-1",
+            BoardSide::Front,
+            INSET,
+            CORNERS,
+        )
+    }
+
+    fn export(db: &Db, id: &str) -> Result<PathBuf, String> {
+        export_report(
+            &db.cache,
+            id,
+            "board-1",
+            BoardSide::Front,
+            &db.dir.join("reports"),
+            std::time::SystemTime::now(),
+        )
+    }
+
+    fn current(db: &Db) -> Option<Arc<CachedInspection>> {
+        lock(&db.cache)
+            .inspections
+            .get(&("board-1".to_string(), BoardSide::Front))
+            .cloned()
+    }
+
+    /// What an inspection that is still running holds.
+    fn in_flight(db: &Db) -> (u64, CachedInspection, InspectionPayload) {
+        let payload = inspect(db);
+        let c = current(db).unwrap();
+        let copy = CachedInspection {
+            inspection_id: String::new(),
+            profile: c.profile.clone(),
+            golden: c.golden.clone(),
+            uut: c.uut.clone(),
+            aligned: c.aligned.clone(),
+            report: c.report.clone(),
+            uut_bytes: c.uut_bytes.clone(),
+            mode: c.mode,
+            golden_scale: c.golden_scale,
+            uut_scale: c.uut_scale,
+        };
+        let generation = lock(&db.cache).generation("board-1", BoardSide::Front);
+        (generation, copy, payload)
+    }
+
+    fn commit(
+        db: &Db,
+        (generation, inspection, payload): (u64, CachedInspection, InspectionPayload),
+        supersedes: Option<&str>,
+    ) -> Result<InspectionPayload, String> {
+        commit_inspection(
+            &db.store,
+            &db.cache,
+            generation,
+            supersedes,
+            BoardSide::Front,
+            inspection,
+            payload,
+        )
+    }
+
+    #[test]
+    fn manual_alignment_and_export_act_only_on_the_named_result() {
+        let db = db("ids");
+        let first = inspect(&db);
+        let second = inspect(&db);
+        assert!(!first.inspection_id.is_empty(), "no inspection id");
+        assert_ne!(first.inspection_id, second.inspection_id);
+        assert_eq!(history(&db)[0].id, second.inspection_id);
+
+        assert_eq!(manual(&db, &first.inspection_id).unwrap_err(), STALE_RESULT);
+        assert_eq!(export(&db, &first.inspection_id).unwrap_err(), STALE_RESULT);
+
+        let a = export(&db, &second.inspection_id).unwrap();
+        let b = export(&db, &second.inspection_id).unwrap();
+        assert_ne!(a, b, "the second export reused the first one's files");
+        assert!(a.is_file() && b.is_file());
+    }
+
+    #[test]
+    fn a_result_computed_before_a_change_is_refused_and_leaves_no_history() {
+        let db = db("changed");
+        let running = in_flight(&db);
+        let rows = history(&db).len();
+        let mut p = profile();
+        p.thresholds.hot_abs_delta_c = 9.0;
+        save_board(&db.store, &db.cache, &p).unwrap();
+        assert_eq!(
+            commit(&db, running, None).unwrap_err(),
+            CHANGED_DURING_INSPECTION
+        );
+        assert_eq!(history(&db).len(), rows);
+        assert!(current(&db).is_none());
+
+        let running = in_flight(&db);
+        let rows = history(&db).len();
+        set_golden(&db.store, &db.cache, "board-1", BoardSide::Front, &capture(1.0)).unwrap();
+        assert_eq!(
+            commit(&db, running, None).unwrap_err(),
+            CHANGED_DURING_INSPECTION
+        );
+        assert_eq!(history(&db).len(), rows);
+
+        // The other side's reference has nothing to do with this result.
+        let running = in_flight(&db);
+        set_golden(&db.store, &db.cache, "board-1", BoardSide::Back, &capture(1.0)).unwrap();
+        commit(&db, running, None).unwrap();
+    }
+
+    #[test]
+    fn a_manual_alignment_does_not_replace_a_newer_inspection() {
+        let db = db("superseded");
+        let running = in_flight(&db);
+        let older = running.2.inspection_id.clone();
+        let newer = inspect(&db).inspection_id;
+        assert_eq!(commit(&db, running, Some(&older)).unwrap_err(), STALE_RESULT);
+        assert_eq!(current(&db).unwrap().inspection_id, newer);
+    }
+
+    #[test]
+    fn only_settings_that_affect_analysis_drop_results() {
+        let db = db("settings");
+        let zone = |id: &str| cb_core::BoardZone {
+            id: id.into(),
+            name: "U1".into(),
+            side: BoardSide::Front,
+            rect: cb_core::RectNorm {
+                x: 0.2,
+                y: 0.2,
+                w: 0.1,
+                h: 0.1,
+            },
+            component_class: None,
+            notes: None,
+        };
+        type Change = fn(&mut BoardProfile, cb_core::BoardZone);
+        let changes: [(&str, Change); 6] = [
+            ("thresholds", |p, _| p.thresholds.min_blob_pixels = 9),
+            ("board area", |p, _| p.board_roi.w = 0.5),
+            ("mask", |p, z| p.exclusion_zones.push(z)),
+            ("component", |p, z| p.functional_zones.push(z)),
+            ("emissivity", |p, _| p.emissivity_override = Some(0.8)),
+            ("parallax", |p, _| p.parallax_offset = (3.0, 0.0)),
+        ];
+        for (what, change) in changes {
+            save_board(&db.store, &db.cache, &profile()).unwrap();
+            let id = inspect(&db).inspection_id;
+            let mut p = profile();
+            change(&mut p, zone("z"));
+            save_board(&db.store, &db.cache, &p).unwrap();
+            assert_eq!(
+                export(&db, &id).err().as_deref(),
+                Some(STALE_RESULT),
+                "{what} left the old result usable"
+            );
+        }
+
+        let mut base = profile();
+        base.functional_zones.push(zone("z"));
+        save_board(&db.store, &db.cache, &base).unwrap();
+        let id = inspect(&db).inspection_id;
+        let mut p = base.clone();
+        p.name = "Renamed".into();
+        p.revision = "Rev 2".into();
+        p.soak_time_s = 5;
+        p.expected_voltage_v = Some(5.0);
+        p.current_limit_a = Some(1.0);
+        p.alignment_mode = AlignmentMode::Handheld;
+        p.functional_zones[0].notes = Some("note".into());
+        save_board(&db.store, &db.cache, &p).unwrap();
+        export(&db, &id).unwrap();
+    }
+
+    /// Damages a stored profile in place, as a newer or broken program version would.
+    fn make_unreadable(dir: &Path) {
+        let path = dir.join("cb_analyzer.db");
+        let mut bytes = std::fs::read(&path).unwrap();
+        let needle = b"\"alignment_mode\":\"fixed\"";
+        let mut hits = 0;
+        for i in 0..bytes.len() - needle.len() {
+            if &bytes[i..i + needle.len()] == needle {
+                bytes[i + needle.len() - 2] = b'X';
+                hits += 1;
+            }
+        }
+        assert!(hits > 0);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn closed_with_unreadable_board(name: &str) -> PathBuf {
+        let dir = tmp_dir(name);
+        Store::open(&dir).unwrap().upsert_profile(&profile()).unwrap();
+        make_unreadable(&dir);
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.unreadable_profiles().unwrap(), ["board-1"]);
+        dir
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_sample_board_is_not_added_beside_unreadable_boards() {
+        let dir = closed_with_unreadable_board("preload");
+        let store = Store::open(&dir).unwrap();
+        preload_default_profile_if_empty(&store);
+        assert_eq!(store.list_profiles().unwrap().len(), 0);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_over_an_unreadable_board_drops_its_results() {
+        let dir = closed_with_unreadable_board("overwrite");
+        let store = Mutex::new(Store::open(&dir).unwrap());
+        let cache = Mutex::new(Caches::default());
+        save_board(&store, &cache, &profile()).unwrap();
+        assert_eq!(lock(&cache).generation("board-1", BoardSide::Front), 1);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_alignment_shows_the_unwarped_capture_and_is_saved_to_history() {
+        let db = db("manual");
+        let auto = inspect(&db);
+        let cached = current(&db).unwrap();
+        let (fw, fh) = cap_dimensions(
+            cached.golden.visual_rgb.width(),
+            cached.golden.visual_rgb.height(),
+            960,
+        );
+        let raw = to_data_url_rgb(&cached.uut.extract_thermal_fov_rgb((0.0, 0.0), fw, fh)).unwrap();
+        assert_eq!(auto.uut_raw_fov_rgb_url, raw);
+
+        let by_hand = manual(&db, &auto.inspection_id).unwrap();
+        assert_eq!(by_hand.uut_raw_fov_rgb_url, raw);
+        assert_ne!(by_hand.uut_fov_rgb_url, raw, "the test needs a real warp");
+
+        let rows = history(&db);
+        assert_eq!(rows.len(), 2, "manual alignment was not saved");
+        assert_eq!(rows[0].id, by_hand.inspection_id);
+        let blob = lock(&db.store).blob_path(&rows[0].uut_file).unwrap();
+        assert_eq!(std::fs::read(blob).unwrap(), capture(20.0));
+        export(&db, &by_hand.inspection_id).unwrap();
+    }
+
+    #[test]
+    fn importing_over_a_board_drops_its_results_but_a_copy_does_not() {
+        let db = db("import");
+        let bundle = lock(&db.store)
+            .export_profile_bundle("board-1", db.dir.join("b"))
+            .unwrap();
+        let bundle = bundle.to_str().unwrap();
+        let id = inspect(&db).inspection_id;
+
+        assert!(import_board(&db.store, &db.cache, bundle, ImportPolicy::CreateOnly).is_err());
+        let copy = import_board(&db.store, &db.cache, bundle, ImportPolicy::Copy).unwrap();
+        assert_ne!(copy.profile.id, "board-1");
+        export(&db, &id).unwrap();
+
+        import_board(&db.store, &db.cache, bundle, ImportPolicy::Replace).unwrap();
+        assert_eq!(export(&db, &id).unwrap_err(), STALE_RESULT);
+    }
+
+    #[test]
+    fn a_calibrated_captures_scale_reaches_analysis() {
+        let frame = |hot: bool| {
+            let img = image::RgbImage::from_fn(160, 120, |x, y| {
+                let luma = if hot && (70..90).contains(&x) && (50..70).contains(&y) {
+                    255
+                } else {
+                    80 + ((x + y) / 4) as u8
+                };
+                image::Rgb([luma; 3])
+            });
+            encode_rgb_png_bytes(&img).unwrap()
+        };
+        let calibrated = |hot| {
+            let cfg = UvcCalibrationConfig {
+                t_min_c: 20.0,
+                t_max_c: 60.0,
+                mask_flir_c5_hud: false,
+                target_width: W,
+                target_height: H,
+            };
+            build_calibrated_uvc_fff(&[frame(hot)], &cfg).unwrap().fff_bytes
+        };
+        let db = db("scale");
+        let mut p = profile();
+        p.emissivity_override = Some(0.8);
+        save_board(&db.store, &db.cache, &p).unwrap();
+        set_golden(&db.store, &db.cache, "board-1", BoardSide::Front, &calibrated(false)).unwrap();
+        // Read the reference back from disk, as after a restart.
+        lock(&db.cache).purge_profile("board-1");
+
+        let auto = run_inspection(
+            &db.store,
+            &db.cache,
+            InspectionRequest {
+                profile_id: "board-1",
+                side: BoardSide::Front,
+                mode: AlignmentMode::Fixed,
+                source_name: "uut.fff".into(),
+                uut_bytes: calibrated(true),
+                allow_poor_match: false,
+            },
+        )
+        .unwrap();
+        let clipped = |payload: &InspectionPayload| {
+            payload.report.notices.iter().any(|n| {
+                matches!(n, cb_core::AnalysisNotice::ScaleClipped { max_c, .. } if *max_c == 60.0)
+            })
+        };
+        assert!(clipped(&auto), "notices: {:?}", auto.report.notices);
+        assert!(clipped(&manual(&db, &auto.inspection_id).unwrap()));
+
+        let cached = current(&db).unwrap();
+        let scale = CalibratedScale {
+            min_c: 20.0,
+            max_c: 60.0,
+        };
+        assert_eq!(cached.golden_scale, Some(scale));
+        assert_eq!(cached.uut_scale, Some(scale));
+        let ctx = analysis_context(&cached.uut, &cached.profile, cached.golden_scale, None);
+        assert!(!ctx.emissivity_overridden);
+    }
+
+    #[test]
+    fn a_partial_listing_is_marked_as_truncated() {
+        let list = |truncated, incomplete| {
+            CameraCaptureList::from(cb_camera::CaptureListing {
+                items: Vec::new(),
+                truncated,
+                incomplete,
+            })
+            .truncated
+        };
+        assert!(!list(false, false));
+        assert!(list(true, false));
+        assert!(list(false, true));
+    }
+
+    #[test]
+    fn a_listed_file_is_verified_only_when_its_size_is_known() {
+        let folder = Some("DCIM".to_string());
+        assert!(listed_item("o1", "a.jpg", folder.clone(), None, Some(1)).is_none());
+        let item = listed_item("o1", "a.jpg", folder, Some(9), Some(1)).unwrap();
+        assert_eq!(
+            (item.folder_path.as_str(), item.size_bytes, item.modified_epoch_ms),
+            ("DCIM", 9, Some(1))
+        );
+        assert_eq!(
+            err_text(cb_camera::CameraError::ListChanged),
+            "the camera's file list changed, refresh"
+        );
+    }
+
+    #[test]
+    fn manual_paths_become_shell_paths() {
+        assert_eq!(
+            shell_path(r"\\?\C:\Program Files\Приложение\manual\a.html"),
+            r"C:\Program Files\Приложение\manual\a.html"
+        );
+        assert_eq!(
+            shell_path(r"\\?\UNC\server\share\app\a.html"),
+            r"\\server\share\app\a.html"
+        );
+        assert_eq!(shell_path(r"D:\a.html"), r"D:\a.html");
+    }
+
+    #[test]
+    fn database_error_names_the_folder_and_reason_in_both_languages() {
+        let text = database_error_text(Path::new(r"C:\data\cb"), "file is not a database");
+        assert_eq!(text.matches(r"C:\data\cb").count(), 2);
+        assert_eq!(text.matches("file is not a database").count(), 2);
+        assert!(text.contains("cannot open its database"));
+        assert!(text.contains("не смогла открыть базу данных"));
     }
 }
