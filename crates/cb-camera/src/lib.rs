@@ -183,12 +183,17 @@ pub fn sort_captures_newest_first(items: &mut [CameraCaptureItem]) {
 }
 
 /// (folder, filename, size): what identifies a capture across device sessions, together
-/// with its date. MTP object IDs do not.
+/// with its date. MTP object IDs do not. Only the innermost folder counts, because the
+/// storage name above it may be reported differently or not at all after a reconnect.
 type CaptureKey = (String, String, u64);
 
 fn capture_key(item: &CameraCaptureItem) -> CaptureKey {
     (
-        item.folder_path.to_ascii_lowercase(),
+        item.folder_path
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase(),
         item.file_name.to_ascii_lowercase(),
         item.size_bytes,
     )
@@ -414,7 +419,11 @@ pub fn write_unique_capture(
     let mut tmp: Option<PathBuf> = None;
     let result = loop {
         let candidate = dir.join(&file_name);
-        if candidate.symlink_metadata().is_ok() {
+        // Only "not found" means free: a name that cannot be inspected is still taken.
+        let free = candidate
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if !free {
             if std::fs::metadata(&candidate)
                 .ok()
                 .is_some_and(|m| m.is_file() && m.len() == bytes.len() as u64)

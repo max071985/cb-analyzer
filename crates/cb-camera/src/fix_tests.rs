@@ -62,13 +62,13 @@ fn undatable_files_after_a_partial_seed_are_reported_not_imported() {
         let mut seed = listing(std::slice::from_ref(&seen), !truncated);
         seed.truncated = truncated;
         t.seed_listing(&seed);
-        assert!(!t.baseline_complete());
 
         // Still partial: the missed file is reported once.
         let both = [seen.clone(), missed.clone()];
         let (ready, uncertain) = poll(&mut t, &listing(&both, true));
         assert!(ready.is_empty());
         assert_eq!(uncertain, ["FLIR0001.jpg"]);
+        assert!(!t.baseline_complete());
         assert_eq!(poll(&mut t, &listing(&both, true)), (vec![], vec![]));
 
         // Once a whole listing has been seen, later files are new even without a date.
@@ -111,6 +111,15 @@ fn identity_is_folder_name_size_and_date() {
         let l = listing(std::slice::from_ref(&different), false);
         assert_eq!(poll(&mut t, &l).0, ["FLIR0001.jpg"], "{different:?}");
     }
+}
+
+#[test]
+fn a_missing_storage_name_does_not_make_old_captures_new() {
+    let at = |id: &str, folder: &str| item(id, folder, "FLIR0001.jpg", 500, None);
+    let mut t = CaptureDiffTracker::new();
+    t.seed(&[at("a", "Storage/DCIM/100_FLIR")]);
+    let l = listing(&[at("b", "DCIM/100_FLIR")], false);
+    assert_eq!(poll(&mut t, &l), (vec![], vec![]));
 }
 
 #[test]

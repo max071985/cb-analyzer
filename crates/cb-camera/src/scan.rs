@@ -47,7 +47,8 @@ pub(crate) const SCAN_LIMITS: ScanLimits = ScanLimits {
     max_captures: 100_000,
     max_objects: 500_000,
     max_folders: 4_096,
-    max_depth: 5,
+    // Deep enough that an unrelated folder tree does not mark every listing as cut short.
+    max_depth: 32,
 };
 
 /// Compares names with runs of digits taken as numbers (`999_FLIR` before `1000_FLIR`).
@@ -148,8 +149,12 @@ pub(crate) fn scan_captures(
             });
             if is_container {
                 containers_seen += 1;
-                // Storage objects under the root may legitimately be unnamed.
-                incomplete |= name.is_none() && depth > 0;
+                // Storage objects under the root may legitimately be unnamed. Deeper down,
+                // listing files under a path with a folder missing would misidentify them.
+                if name.is_none() && depth > 0 {
+                    incomplete = true;
+                    continue;
+                }
                 let name = name.unwrap_or_default();
                 if !name.eq_ignore_ascii_case("doupdate") {
                     folders.push((id, name));
@@ -393,6 +398,29 @@ mod scan_tests {
         let mut being_written = base();
         being_written.add("d", "z", ObjectMeta { size: Some(0), ..file("FLIR0002.jpg") });
         assert!(!scan(&being_written, &SCAN_LIMITS).incomplete);
+    }
+
+    #[test]
+    fn files_in_an_unnamed_folder_are_not_listed_under_its_parent() {
+        let mut f = Fake::with_storage();
+        f.dir("store", "d", "DCIM");
+        f.add("d", "u", ObjectMeta { name: None, ..folder("x") });
+        f.file("u", "a", "FLIR0001.jpg");
+        let l = scan(&f, &SCAN_LIMITS);
+        assert_eq!(names(&l), Vec::<&str>::new());
+        assert!(l.incomplete);
+    }
+
+    #[test]
+    fn a_deep_unrelated_folder_does_not_cut_the_listing_short() {
+        let mut f = Fake::with_storage();
+        let mut parent = "store".to_string();
+        for i in 0..8 {
+            let id = format!("n{i}");
+            f.dir(&parent, &id, "nested");
+            parent = id;
+        }
+        assert!(!scan(&f, &SCAN_LIMITS).truncated);
     }
 
     #[test]
