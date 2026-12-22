@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button, IconButton } from "./Button";
 import styles from "./Dialog.module.css";
 import { cx } from "./cx";
+import { dialogStack, isToastEcho } from "./topLayer";
 import { useStrings, defineStrings } from "../useStrings";
 
-/** Fired after a modal opens so the toast host can climb back above it. */
+/** Fired when the topmost modal dialog changes, so the toast host can move into the new one. */
 export const TOP_LAYER_EVENT = "cb-ui-top-layer";
 
 const strings = defineStrings({
@@ -24,6 +25,11 @@ export interface DialogProps {
 
 const FOCUSABLE = "button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])";
 
+function announceTop(d: HTMLDialogElement) {
+  dialogStack.push(d);
+  window.dispatchEvent(new Event(TOP_LAYER_EVENT));
+}
+
 export function Dialog({ title, onClose, children, footer, size = "md", dismissable = true }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -38,9 +44,19 @@ export function Dialog({ title, onClose, children, footer, size = "md", dismissa
       d.querySelector<HTMLElement>("[data-autofocus]") ??
       d.querySelector<HTMLElement>(`[data-dialog-body] ${FOCUSABLE}, [data-dialog-footer] ${FOCUSABLE}`);
     first?.focus();
-    window.dispatchEvent(new Event(TOP_LAYER_EVENT));
+    announceTop(d);
     return () => {
       if (d.open) d.close();
+    };
+  }, []);
+
+  // Layout cleanup runs while the dialog is still in the document, so the toasts can leave first.
+  useLayoutEffect(() => {
+    const d = ref.current;
+    return () => {
+      if (!d) return;
+      dialogStack.remove(d);
+      window.dispatchEvent(new Event(TOP_LAYER_EVENT));
     };
   }, []);
 
@@ -60,10 +76,13 @@ export function Dialog({ title, onClose, children, footer, size = "md", dismissa
       onCancel={(e) => e.preventDefault()}
       onClose={(e) => {
         const d = ref.current;
-        if (e.target === d && d.isConnected && !d.open) d.showModal();
+        if (e.target === d && d.isConnected && !d.open) {
+          d.showModal();
+          announceTop(d);
+        }
       }}
       onPointerDown={(e) => {
-        downOnBackdrop.current = e.target === ref.current;
+        downOnBackdrop.current = e.target === ref.current && !isToastEcho();
       }}
       onClick={(e) => {
         if (e.target === ref.current && downOnBackdrop.current && dismissable) onClose();

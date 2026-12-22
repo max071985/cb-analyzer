@@ -1,5 +1,6 @@
 import { BUILTIN_THEMES, DEFAULT_SEMANTIC, builtinById, systemTheme } from "./builtin";
 import { BLACK, contrast, isHex, mix, parseHex, readableOn, toHex } from "./color";
+import { contrastFixes } from "./contrast";
 import type { ThemeDef } from "./types";
 
 /** The only custom properties a theme may touch. */
@@ -59,6 +60,11 @@ export function applyTheme(def: ThemeDef, root: HTMLElement = document.documentE
 
   const r = typeof def.radius === "number" && Number.isFinite(def.radius) ? def.radius : null;
   if (r !== null) setVar(root, "--radius", `${Math.min(16, Math.max(0, r))}px`);
+
+  // Safety notes are written in these colours: a theme must not be able to hide them.
+  for (const [name, value] of Object.entries(contrastFixes(def))) {
+    setVar(root, name as (typeof THEME_VARS)[number], value);
+  }
 
   root.dataset.appearance = def.appearance === "light" ? "light" : "dark";
   // An explicit, clearly visible border means controls get an outline too.
