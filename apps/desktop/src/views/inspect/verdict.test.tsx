@@ -1,0 +1,139 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { alignPictures } from "../../state/results";
+import type { AnalysisReport, InspectionPayload } from "../../types";
+import { captureGuide } from "./guide";
+import { Panel, type PanelProps } from "./Panel";
+import { ErrorState } from "./StageStates";
+import { strings } from "./strings";
+
+vi.mock("../../api", () => ({ api: {} }));
+
+const en = strings.en;
+const nothing = () => {};
+
+const anomaly = {
+  id: 1,
+  polarity: "hot",
+  severity: "warning",
+  matched_zones: [],
+  triage_hints: [],
+  peak_uut_c: 60,
+  peak_gold_c: 40,
+  peak_env_delta_c: 15,
+  area_px: 9,
+  at_scale_max: true,
+};
+
+function panel(report: Partial<AnalysisReport> & { passed?: boolean }, over: Partial<PanelProps> = {}) {
+  const { passed = true, stats, ...rest } = report;
+  const payload = {
+    uut_camera_model: "",
+    golden_camera_model: "",
+    report: {
+      anomalies: [],
+      alignment: { passed, guidance: [], confidence_score: 90 },
+      stats: { raw_delta_median_c: 0, global_shift_warning: null, valid_roi_pixels: 100, ...stats },
+      ...rest,
+    },
+  } as unknown as InspectionPayload;
+  const props: PanelProps = {
+    payload,
+    side: "front",
+    through: [],
+    history: [],
+    selectedId: null,
+    hoverId: null,
+    soakSeconds: 60,
+    mode: "handheld",
+    warming: false,
+    watching: false,
+    otherSide: null,
+    stale: false,
+    onSelect: nothing,
+    onHover: nothing,
+    onJump: nothing,
+    onNext: nothing,
+    onAlign: nothing,
+    onExport: nothing,
+    onSaveSnapshot: nothing,
+    onOpenCamera: nothing,
+    onCalibrated: nothing,
+    onWatch: nothing,
+    onWarm: nothing,
+    onMode: nothing,
+    onInspectOther: nothing,
+    ...over,
+  };
+  return renderToStaticMarkup(<Panel {...props} />);
+}
+
+describe("verdict panel", () => {
+  it("never calls an unchecked board clear", () => {
+    const html = panel({ verdict: "not_checked" });
+    expect(html).toContain('data-verdict="not_checked"');
+    expect(html).toContain(en.notCheckedBody);
+    expect(html).not.toContain(en.noSuspects);
+  });
+
+  it("limits 'nothing found' to the checked area", () => {
+    const html = panel({ verdict: "clear", notices: [{ kind: "reference_gap", pct: 20 }] });
+    expect(html).toContain(en.noSuspectsPartial);
+    expect(html).toContain(en.noticeReferenceGap(20));
+  });
+
+  it("shows every notice", () => {
+    const html = panel({
+      verdict: "weak",
+      passed: false,
+      notices: [
+        { kind: "board_not_verified" },
+        { kind: "scale_clipped", max_c: 60, pixels: 12 },
+        { kind: "emissivity_mismatch", golden: 0.95, uut: 0.7 },
+        { kind: "reflected_temp_mismatch", golden_c: 20, uut_c: 30 },
+      ],
+    });
+    for (const kind of ["board_not_verified", "scale_clipped", "emissivity_mismatch", "reflected_temp_mismatch"]) {
+      expect(html).toContain(`data-kind="${kind}"`);
+    }
+    expect(html).toContain(en.noticeNotVerified);
+  });
+
+  it("reads a clipped reading as a lower bound", () => {
+    const html = panel({ verdict: "suspects", anomalies: [anomaly] as never }, { selectedId: 1 });
+    expect(html).toMatch(/≥ 60\.0/);
+    expect(html).toMatch(/≥ \+15\.0/);
+  });
+
+  it("marks an out-of-date result and offers to inspect again instead of aligning", () => {
+    const html = panel({ verdict: "weak", passed: false }, { stale: true, onReinspect: nothing });
+    expect(html).toContain(en.staleTitle);
+    expect(html).toContain(en.inspectAgain);
+    expect(html).not.toContain(en.alignByHand);
+  });
+});
+
+describe("error screen", () => {
+  const html = renderToStaticMarkup(
+    <ErrorState
+      kind="inspect"
+      message="alignment failed: ransac"
+      guide={captureGuide("alignment failed: ransac", "en", { mode: "handheld", hasPath: true })}
+      onChoose={nothing}
+      onRetryStand={nothing}
+    />,
+  );
+  const button = (label: string) => html.match(new RegExp(`<button[^>]*class="([^"]*)"[^>]*>(?:(?!</button>).)*${label}`))?.[1] ?? "";
+
+  it("makes another capture the main action, not Stand mode", () => {
+    expect(button(en.chooseAnother)).toMatch(/primary/);
+    expect(button(en.retryStand)).not.toMatch(/primary/);
+  });
+});
+
+describe("align by hand", () => {
+  it("shows the capture as taken", () => {
+    const p = { uut_raw_fov_rgb_url: "raw", uut_fov_rgb_url: "warped", golden_fov_rgb_url: "ref" } as InspectionPayload;
+    expect(alignPictures(p)).toEqual({ captureUrl: "raw", referenceUrl: "ref" });
+  });
+});

@@ -9,6 +9,8 @@ import type { BoardSide } from "./types";
 import { BoardEditor } from "./views/boards/BoardEditor";
 import { BoardPicker } from "./views/boards/BoardPicker";
 import { DropOverlay } from "./views/inspect/DropOverlay";
+import { FailureNotice } from "./views/inspect/FailureNotice";
+import { ImportDialog } from "./views/inspect/ImportDialog";
 import { InspectScreen } from "./views/inspect/InspectScreen";
 import { LiveView } from "./views/live/LiveView";
 import { SettingsDialog } from "./views/settings/SettingsDialog";
@@ -97,6 +99,8 @@ function Shell() {
         <IconButton icon="gear" label={s.settings} onClick={() => setSettings(true)} />
       </header>
 
+      <FailureNotice />
+
       <main className={styles.main}>
         {live && rec ? (
           <LiveView
@@ -131,6 +135,7 @@ function Shell() {
           }}
         />
       )}
+      {st.importAsk && <ImportDialog ask={st.importAsk} />}
       {settings && <SettingsDialog onClose={() => setSettings(false)} />}
       <DropOverlay st={st} />
     </div>

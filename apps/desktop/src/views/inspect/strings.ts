@@ -57,6 +57,25 @@ export const strings = defineStrings({
     suspects: (n: number) => `${n} ${en.select(n) === "one" ? "suspect" : "suspects"}`,
     noSuspects: "No suspects found",
     noSuspectsNote: "No heat difference beyond the thresholds. That is all this check can say.",
+    noSuspectsPartial: "No suspects found in the checked area only",
+    notCheckedTitle: "Not checked",
+    notCheckedBody:
+      "Too little of the board could be compared to say anything. Check the masks and the board area, or reframe so the whole board is in the picture.",
+    noticeReferenceGap: (pct: number) => `${pct}% of the board area has no temperature in the reference and was not checked.`,
+    noticeEmissivity: (ref: string, cap: string) =>
+      `Emissivity differs: reference ${ref}, capture ${cap}. Differences may be false or hidden. Use the same camera setting for both.`,
+    noticeReflected: (ref: string, cap: string) =>
+      `Reflected temperature differs: reference ${ref}, capture ${cap}. Differences may be false or hidden. Use the same camera setting for both.`,
+    noticeClipped: (px: number, max: string) =>
+      `${px} px reached the top of the scale (${max}). The real temperature there may be higher. Raise the scale maximum and capture again.`,
+    noticeNotVerified: "Board and side were not verified: the capture was lined up by temperature only. Check that both match the reference.",
+    staleTitle: "Board settings changed since this inspection",
+    staleBody: "This result was made with the old settings.",
+    inspectAgain: "Inspect again",
+    retry: "Try again",
+    notChecked: "Not checked",
+    historyWeak: "weak",
+    historyNotChecked: "not checked",
     weakTitle: "Alignment is weak",
     weakBody: "The findings below may be wrong. Align by hand, or retake the capture with the whole board in frame.",
     weakEmpty: "No findings are listed, but with this alignment that proves nothing.",
@@ -165,7 +184,7 @@ export const strings = defineStrings({
     compareDivider: "Граница сравнения",
     resetView: "Сбросить вид",
     outside: "Вне снимка",
-    beyondEnvelope: "Вне допуска",
+    beyondEnvelope: "Сверх допуска",
     marker: (n: number) => `Отклонение ${n}`,
     legendThermal: "Шкала температур",
     legendDifference: "Шкала разницы",
@@ -175,7 +194,27 @@ export const strings = defineStrings({
       return `${n} ${f === "one" ? "подозрительное место" : f === "few" ? "подозрительных места" : "подозрительных мест"}`;
     },
     noSuspects: "Подозрительных мест не найдено",
-    noSuspectsNote: "Нагрев не выходит за пороги. Больше эта проверка ничего не утверждает.",
+    noSuspectsNote: "Отличий от эталона сверх порогов нет. Это всё, что показывает такая проверка.",
+    noSuspectsPartial: "Подозрительных мест не найдено, но проверена не вся плата",
+    notCheckedTitle: "Плата не проверена",
+    notCheckedBody:
+      "Сравнить удалось слишком малую часть платы, поэтому вывода нет. Проверьте маски и область платы или переснимите так, чтобы плата целиком попала в кадр.",
+    noticeReferenceGap: (pct: number) => `В эталоне нет температур для ${pct}% области платы: эта часть не проверялась.`,
+    noticeEmissivity: (ref: string, cap: string) =>
+      `Разная излучательная способность: в эталоне ${ref}, в снимке ${cap}. Отличия могут быть ложными или скрытыми. Задайте на камере одно значение для обоих.`,
+    noticeReflected: (ref: string, cap: string) =>
+      `Разная отражённая температура: в эталоне ${ref}, в снимке ${cap}. Отличия могут быть ложными или скрытыми. Задайте на камере одно значение для обоих.`,
+    noticeClipped: (px: number, max: string) =>
+      `Пикселей на верхней границе шкалы (${max}): ${px}. Настоящая температура там может быть выше. Поднимите верх шкалы и снимите заново.`,
+    noticeNotVerified:
+      "Плата и сторона не подтверждены: снимок совмещён только по температуре. Убедитесь, что они совпадают с эталоном.",
+    staleTitle: "Настройки платы изменились после этой проверки",
+    staleBody: "Этот результат получен со старыми настройками.",
+    inspectAgain: "Проверить снова",
+    retry: "Повторить",
+    notChecked: "Не проверялось",
+    historyWeak: "ненадёжно",
+    historyNotChecked: "не проверено",
     weakTitle: "Совмещение ненадёжное",
     weakBody: "Найденное ниже может быть неверным. Совместите вручную или переснимите плату целиком.",
     weakEmpty: "Отклонений в списке нет, но при таком совмещении это ничего не доказывает.",

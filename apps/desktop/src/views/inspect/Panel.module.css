@@ -15,6 +15,12 @@
 .guidance { margin: 0; padding-left: var(--s4); color: var(--muted); font-size: var(--fs-sm); display: flex; flex-direction: column; gap: 2px; }
 .alignBtn { align-self: flex-start; margin-top: var(--s2); }
 
+.flagged { display: flex; align-items: flex-start; gap: var(--s2); }
+.flagged > svg { flex: none; margin-top: 2px; color: var(--warn); }
+.cautionText { font-size: var(--fs-sm); line-height: 1.45; }
+.hFlag { display: inline-flex; align-items: center; gap: 2px; margin-left: var(--s2); color: var(--text); }
+.hFlag > svg { color: var(--warn); }
+
 /* ---- findings ---- */
 .list { list-style: none; margin: 0 calc(var(--s2) * -1) var(--s4) calc(var(--s2) * -1); padding: 0; }
 .unreliable { opacity: 0.7; }

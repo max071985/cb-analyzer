@@ -86,15 +86,16 @@ export function formatAnomalyHints(
 ): string[] {
   if (locale === "en") return a.triage_hints;
   const sign = a.peak_env_delta_c >= 0 ? "+" : "";
+  const atLeast = a.at_scale_max ? "≥ " : "";
   if (a.polarity === "hot") {
     return [
-      `Горячая точка ${a.peak_uut_c.toFixed(1)}°C (${sign}${a.peak_env_delta_c.toFixed(1)}°C от эталона).`,
+      `Горячая точка ${atLeast}${a.peak_uut_c.toFixed(1)}°C (${sign}${a.peak_env_delta_c.toFixed(1)}°C от эталона).`,
       "Проверьте сопротивление на землю соседней шины (исключите пробой MLCC или КЗ нагрузки перед заменой греющейся ИС/стабилизатора).",
       "Уточните, является ли нагрев первичным дефектом или следствием ограничения тока.",
     ];
   }
   const hints = [
-    `Холодная зона ${a.peak_uut_c.toFixed(1)}°C (${sign}${a.peak_env_delta_c.toFixed(1)}°C ниже эталона).`,
+    `Холодная зона ${atLeast}${a.peak_uut_c.toFixed(1)}°C (${sign}${a.peak_env_delta_c.toFixed(1)}°C ниже эталона).`,
     "Проверьте входное/выходное напряжение шины, предохранители, сигналы EN и затворы MOSFET.",
   ];
   if (medianDelta < -3.0) {
