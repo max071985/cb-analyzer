@@ -15,7 +15,8 @@ const COLD: Limit = { min: -200, max: -0.1, negative: true };
 export const LIMITS = {
   hot: HOT,
   cold: COLD,
-  alarm: { min: 0, max: 500 },
+  // The core refuses 0: everything would be an alarm.
+  alarm: { min: 1, max: 500 },
   spot: { min: 1, max: 200, integer: true },
   tolerance: { min: 0, max: 16, integer: true },
   emissivity: { min: 0.05, max: 1 },

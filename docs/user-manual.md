@@ -175,7 +175,7 @@ The **Board Editor** lets you configure everything about a PCB model:
    |---|---|---|---|
    | **Hot limit, direct difference** | `5 °C` | above 0, up to 200 | Flags spots this much hotter than the reference, without allowing for a warmer board |
    | **Cold limit, direct difference** | `−5 °C` | below 0, down to −200 | The same for colder spots |
-   | **Alarm temperature** | `80 °C` | above 0, up to 500 | Anything this hot is flagged, whatever the reference shows |
+   | **Alarm temperature** | `80 °C` | 1 to 500 | Anything this hot is flagged, whatever the reference shows |
    | **Smallest spot** | `4 px` | 1 to 200 | Smaller areas are ignored |
    | **Edge tolerance** | `1 px` | 0 to 16 | How far the reference may be shifted before a difference counts |
    | **Emissivity override** | empty | 0.05 to 1 | Empty uses the value stored in each capture; has no effect on calibrated video |

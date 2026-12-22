@@ -246,7 +246,7 @@
             <tbody>
               <tr><td><strong>Hot limit, direct difference</strong></td><td><code>5 °C</code></td><td>above 0, up to 200</td><td>Flags spots this much hotter than the reference, without allowing for a warmer board</td></tr>
               <tr><td><strong>Cold limit, direct difference</strong></td><td><code>−5 °C</code></td><td>below 0, down to −200</td><td>The same for colder spots</td></tr>
-              <tr><td><strong>Alarm temperature</strong></td><td><code>80 °C</code></td><td>above 0, up to 500</td><td>Anything this hot is flagged, whatever the reference shows</td></tr>
+              <tr><td><strong>Alarm temperature</strong></td><td><code>80 °C</code></td><td>1 to 500</td><td>Anything this hot is flagged, whatever the reference shows</td></tr>
               <tr><td><strong>Smallest spot</strong></td><td><code>4 px</code></td><td>1 to 200</td><td>Smaller areas are ignored</td></tr>
               <tr><td><strong>Edge tolerance</strong></td><td><code>1 px</code></td><td>0 to 16</td><td>How far the reference may be shifted before a difference counts</td></tr>
               <tr><td><strong>Emissivity override</strong></td><td>empty</td><td>0.05 to 1</td><td>Empty uses the value stored in each capture; no effect on calibrated video</td></tr>
@@ -691,8 +691,27 @@
       <section class="sec" id="cli">
         <h2>11. Command-Line Tool (cb-cli) &amp; Troubleshooting</h2>
         <pre><code>cb-cli inspect raw-data\FLIR0028.jpg --extract-dir out\f28
-cb-cli compare --golden raw-data\FLIR0024.jpg --uut raw-data\FLIR0028.jpg --side front --mode handheld --out reports\check
+cb-cli compare --golden raw-data\FLIR0024.jpg --uut raw-data\FLIR0028.jpg --side front --out reports\check
 cb-cli demo-suite --raw-dir raw-data --out reports\demo</code></pre>
+        <ul>
+          <li><code>--profile board.json</code> applies a board's settings, including its alignment mode and emissivity. It takes a plain JSON profile (the <code>profile</code> object inside a <code>.cbprofile</code> file), not the <code>.cbprofile</code> file itself.</li>
+          <li><code>--mode fixed</code> or <code>--mode handheld</code> is optional and overrides the profile. Without both, <code>handheld</code> is used. Calibrated video is always aligned in <code>fixed</code> mode, and a note says so when this changes the mode.</li>
+          <li>The verdict, the warnings and, when the alignment did not pass, what to do about it are printed and match the report.</li>
+          <li>Once all input files have been opened, the report files of an earlier run are removed from the output folder, so a failed run does not leave them behind. Other files are not touched. If a path is mistyped, nothing is removed, so check the exit code before opening the report.</li>
+          <li><code>demo-suite</code>: Each of the 3 repeatability cases must have no findings and a passed alignment, and each of the 4 fault cases at least one finding. The table and <code>index.html</code> show PASS or FAIL per case; if any case fails, the exit code is <code>1</code>.</li>
+        </ul>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Exit code</th><th>Meaning</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>0</code></td><td>The board was compared reliably: no suspects, or suspects to check. <strong><code>0</code> does not mean the board is good</strong>: read the verdict.</td></tr>
+              <tr><td><code>2</code></td><td>No reliable result: the alignment is weak or too little of the board was checked. This is not a pass. The report is still written.</td></tr>
+              <tr><td><code>1</code></td><td>Error: wrong arguments, an unreadable file, or captures that could not be aligned at all. No report is written.</td></tr>
+            </tbody>
+          </table>
+        </div>
         <div class="table-wrap">
           <table>
             <thead>

@@ -20,6 +20,8 @@ describe("detection limits", () => {
     expect(settleLimit("40", LIMITS.tolerance)).toBe(16);
     expect(settleLimit("0.01", LIMITS.emissivity)).toBe(0.05);
     expect(settleLimit("", LIMITS.emissivity)).toBeNull();
+    // the core refuses to save an alarm of 0
+    expect(settleLimit("0", LIMITS.alarm)).toBe(1);
   });
 
   it("raises the absolute limit with the threshold, and only as far as needed", () => {
