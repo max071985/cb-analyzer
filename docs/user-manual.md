@@ -529,12 +529,24 @@ The workspace also includes `cb-cli` (`crates/cb-cli`) for scripting and verific
   ```
 - **Compare two captures** and generate an offline HTML/PNG report:
   ```powershell
-  cb-cli compare --golden raw-data\FLIR0024.jpg --uut raw-data\FLIR0028.jpg --side front --mode handheld --out reports\check
+  cb-cli compare --golden raw-data\FLIR0024.jpg --uut raw-data\FLIR0028.jpg --side front --out reports\check
   ```
+  - `--profile board.json` applies a board's settings, including its alignment mode and emissivity. It takes a plain JSON profile (the `profile` object inside a `.cbprofile` file), not the `.cbprofile` file itself.
+  - `--mode fixed` or `--mode handheld` is optional and overrides the profile. Without both, `handheld` is used. Calibrated video is always aligned in `fixed` mode, and a note says so when this changes the mode.
+  - The verdict, the warnings and, when the alignment did not pass, what to do about it are printed and match the report.
+  - Once all input files have been opened, the report files of an earlier run are removed from the output folder, so a failed run does not leave them behind. Other files are not touched. If a path is mistyped, nothing is removed, so check the exit code before opening the report.
+
+  | Exit code | Meaning |
+  |---|---|
+  | `0` | The board was compared reliably: no suspects, or suspects to check. **`0` does not mean the board is good**: read the verdict. |
+  | `2` | No reliable result: the alignment is weak or too little of the board was checked. This is not a pass. The report is still written. |
+  | `1` | Error: wrong arguments, an unreadable file, or captures that could not be aligned at all. No report is written. |
+
 - **Run the built-in 7-case evaluation suite** on `raw-data/`:
   ```powershell
   cb-cli demo-suite --raw-dir raw-data --out reports\demo
   ```
+  Each of the 3 repeatability cases must have no findings and a passed alignment, and each of the 4 fault cases at least one finding. The table and `index.html` show PASS or FAIL per case; if any case fails, the exit code is `1`.
 
 ### Troubleshooting
 
