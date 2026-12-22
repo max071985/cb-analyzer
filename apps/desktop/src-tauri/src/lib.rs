@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod export;
+mod slot;
 pub mod themes;
 pub mod updater;
 pub mod watch;
@@ -18,7 +19,6 @@ use cb_core::{
 #[cfg(debug_assertions)]
 use cb_core::RectNorm;
 use cb_store::{BundlePreview, ImportPolicy, InspectionRecord, ProfileRecord, Store};
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -45,7 +45,6 @@ fn validate_save_extension(path: &Path, allowed: &[&str], default_ext: &str, err
         Some(_) => Err(err_msg.to_string()),
     }
 }
-use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -153,23 +152,6 @@ impl Caches {
     }
 }
 
-struct WatchHandle {
-    watcher: Option<RecommendedWatcher>,
-    stop: Arc<AtomicBool>,
-    join: Option<JoinHandle<()>>,
-}
-
-impl Drop for WatchHandle {
-    /// Stops event delivery, then waits for the settle thread (it exits within ~50 ms).
-    fn drop(&mut self) {
-        self.watcher.take();
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
-        }
-    }
-}
-
 struct CameraWatchHandle {
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
@@ -187,7 +169,7 @@ impl Drop for CameraWatchHandle {
 struct AppState {
     store: Mutex<Store>,
     cache: Mutex<Caches>,
-    watch: Mutex<Option<WatchHandle>>,
+    watch: Mutex<slot::Slot<watch::Session>>,
     camera_watch: Mutex<Option<CameraWatchHandle>>,
     data_dir: PathBuf,
     themes_dir: PathBuf,
@@ -939,53 +921,45 @@ fn start_watch_folder(
     if !path.is_dir() {
         return Err(format!("Not a folder: {folder_path}"));
     }
+    // Taken before the scan, so that a stop during it wins.
+    let ticket = lock(&state.watch).begin();
     let summary = watch::scan_folder(&path);
-    let (tx, rx) = channel::<PathBuf>();
-    let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-        if let Ok(event) = res
-            && matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_))
-        {
-            for p in event.paths {
-                let _ = tx.send(p);
-            }
-        }
-    })
-    .map_err(err_text)?;
-    watcher
-        .watch(&path, RecursiveMode::NonRecursive)
-        .map_err(err_text)?;
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop2 = stop.clone();
-    let join = std::thread::Builder::new()
-        .name("cb-watch".into())
-        .spawn(move || {
-            watch::run_loop(
-                rx,
-                &stop2,
-                |p| {
-                    let _ = app_handle.emit("flir-file-detected", p.display().to_string());
-                },
-                watch::QUIET,
-            );
-        })
-        .map_err(err_text)?;
-
-    let new = WatchHandle {
-        watcher: Some(watcher),
-        stop,
-        join: Some(join),
-    };
-    let old = lock(&state.watch).replace(new);
-    drop(old); // joins the previous settle thread, outside the lock
+    let file_app = app_handle.clone();
+    let old = lock(&state.watch).install_if_current(ticket, || {
+        watch::Session::start(
+            &path,
+            watch::QUIET,
+            move |p| {
+                let _ = file_app.emit("flir-file-detected", p.display().to_string());
+            },
+            move |message| {
+                let state = app_handle.state::<AppState>();
+                let handle = lock(&state.watch).finish(ticket);
+                if handle.is_some() {
+                    let event = WatchStoppedEvent {
+                        path: folder_path,
+                        message,
+                    };
+                    let _ = app_handle.emit("flir-watch-stopped", event);
+                }
+            },
+        )
+    })?;
+    drop(old); // joins the previous watch thread, outside the lock
     Ok(summary)
 }
 
 #[tauri::command(async)]
 fn stop_watch_folder(state: State<'_, AppState>) -> Result<(), String> {
-    let old = lock(&state.watch).take();
+    let old = lock(&state.watch).stop();
     drop(old);
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchStoppedEvent {
+    pub path: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1665,7 +1639,7 @@ pub fn run() {
             app.manage(AppState {
                 store: Mutex::new(store),
                 cache: Mutex::new(Caches::default()),
-                watch: Mutex::new(None),
+                watch: Mutex::new(slot::Slot::default()),
                 camera_watch: Mutex::new(None),
                 data_dir,
                 themes_dir,
