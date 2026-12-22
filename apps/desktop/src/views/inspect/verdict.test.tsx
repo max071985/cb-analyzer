@@ -107,6 +107,14 @@ describe("verdict panel", () => {
     expect(html).toMatch(/≥ \+15\.0/);
   });
 
+  it("shows a finding over a blank reference against the alarm, not a made-up reference", () => {
+    const gap = { ...anomaly, at_scale_max: false, no_reference: true, peak_uut_c: 90, peak_gold_c: 80, peak_env_delta_c: 10 };
+    const html = panel({ verdict: "suspects", anomalies: [gap] as never }, { selectedId: 1 });
+    expect(html).toContain(`<dt>${en.alarmLimit}</dt>`);
+    expect(html).not.toContain(`<dt>${en.referencePeak}</dt>`);
+    expect(html).not.toMatch(/\+10\.0/);
+  });
+
   it("marks an out-of-date result and offers to inspect again instead of aligning", () => {
     const html = panel({ verdict: "weak", passed: false }, { stale: true, onReinspect: nothing });
     expect(html).toContain(en.staleTitle);

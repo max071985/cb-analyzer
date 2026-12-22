@@ -87,6 +87,8 @@ export interface ThermalAnomaly {
   triage_hints: string[];
   /** The part may be hotter: its reading sits at the top of a calibrated-video scale. */
   at_scale_max?: boolean;
+  /** The reference is blank here: `peak_gold_c` is the alarm temperature and the deltas count from it. */
+  no_reference?: boolean;
 }
 
 /** Overall result. Missing in reports saved before 0.4. */

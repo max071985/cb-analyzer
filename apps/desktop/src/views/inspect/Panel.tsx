@@ -196,7 +196,7 @@ export function Panel(p: PanelProps) {
                     <span className={styles.zoneName}>{a.matched_zones.join(", ")}</span>
                     <span className={styles.delta}>
                       {a.at_scale_max && a.polarity === "hot" ? "≥ " : ""}
-                      {fmt.delta(a.peak_env_delta_c)}
+                      {a.no_reference ? fmt.temp(a.peak_uut_c) : fmt.delta(a.peak_env_delta_c)}
                     </span>
                     {a.severity === "critical" && <span className={styles.sr}>{s.critical}</span>}
                   </button>
@@ -208,7 +208,7 @@ export function Panel(p: PanelProps) {
                           {a.at_scale_max ? "≥ " : ""}
                           {fmt.temp(a.peak_uut_c)}
                         </dd>
-                        <dt>{s.referencePeak}</dt>
+                        <dt>{a.no_reference ? s.alarmLimit : s.referencePeak}</dt>
                         <dd>{fmt.temp(a.peak_gold_c)}</dd>
                         <dt>{s.area}</dt>
                         <dd>{a.area_px} px</dd>

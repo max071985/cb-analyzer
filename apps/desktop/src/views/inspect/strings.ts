@@ -89,6 +89,7 @@ export const strings = defineStrings({
     critical: "critical",
     capturePeak: "Capture",
     referencePeak: "Reference",
+    alarmLimit: "Alarm temperature",
     area: "Area",
     zones: "Zones",
     alsoOn: (side: BoardSide, id: number) => `Also on the ${pick(side, "front", "back")}: no. ${id}`,
@@ -228,6 +229,7 @@ export const strings = defineStrings({
     critical: "критично",
     capturePeak: "Снимок",
     referencePeak: "Эталон",
+    alarmLimit: "Аварийная температура",
     area: "Площадь",
     zones: "Зоны",
     alsoOn: (side: BoardSide, id: number) =>

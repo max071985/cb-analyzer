@@ -380,9 +380,14 @@ fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String 
                 .collect::<Vec<_>>()
                 .join("<br>");
             let bound = if a.at_scale_max { "at or above " } else { "" };
+            let gold = if a.no_reference {
+                format!("none (alarm {:.1}°C)", a.peak_gold_c)
+            } else {
+                format!("{:.1}°C", a.peak_gold_c)
+            };
             rows.push_str(&format!(
-                "<tr><td>#{}</td><td style=\"color:{badge_col};font-weight:600\">{:?} ({:?})</td><td>{} px</td><td>{bound}{:.1}°C</td><td>{:.1}°C</td><td>{:+.1}°C</td><td>{hints}</td></tr>",
-                a.id, a.polarity, a.severity, a.area_px, a.peak_uut_c, a.peak_gold_c, a.peak_env_delta_c
+                "<tr><td>#{}</td><td style=\"color:{badge_col};font-weight:600\">{:?} ({:?})</td><td>{} px</td><td>{bound}{:.1}°C</td><td>{gold}</td><td>{:+.1}°C</td><td>{hints}</td></tr>",
+                a.id, a.polarity, a.severity, a.area_px, a.peak_uut_c, a.peak_env_delta_c
             ));
         }
     }
@@ -757,6 +762,7 @@ mod tests {
                 matched_zones: vec![],
                 triage_hints: vec![],
                 at_scale_max: false,
+                no_reference: false,
             }],
             env_delta_map: vec![0.0; 16 * 12],
             raw_delta_map: vec![0.0; 16 * 12],

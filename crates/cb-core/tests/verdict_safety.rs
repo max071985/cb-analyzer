@@ -197,6 +197,49 @@ fn reference_gap_is_counted_and_reported() {
 }
 
 #[test]
+fn a_part_over_the_alarm_is_found_where_the_reference_is_blank() {
+    let mut gold = flat(30.0);
+    fill(&mut gold, 0, 0, 40, H, f32::NAN);
+    let mut uut = flat(30.0);
+    fill(&mut uut, 10, 50, 5, 5, 79.0); // under the 80 °C alarm: nothing can be said
+    assert_eq!(run(&gold, &uut).verdict, Some(Verdict::Clear));
+
+    fill(&mut uut, 10, 50, 5, 5, 90.0);
+    let rep = run(&gold, &uut);
+    assert_eq!(rep.verdict, Some(Verdict::Suspects));
+    let a = &rep.anomalies[0];
+    assert!(a.no_reference);
+    assert_eq!((a.area_px, a.peak_uut_c, a.peak_gold_c), (25, 90.0, 80.0));
+    assert_eq!((a.peak_raw_delta_c, a.peak_rel_delta_c, a.peak_env_delta_c), (10.0, 10.0, 10.0));
+    assert_eq!(a.severity, Severity::Critical);
+    assert_eq!(rep.stats.valid_roi_pixels, 120 * H, "still not counted as compared");
+    // The interface expects numbers, and JSON has no NaN.
+    let json = serde_json::to_value(&rep.anomalies).unwrap();
+    assert!(!json.to_string().contains("null"), "{json}");
+}
+
+#[test]
+fn a_part_over_the_alarm_on_the_edge_of_a_blank_area_is_one_finding() {
+    let mut gold = flat(30.0);
+    fill(&mut gold, 0, 0, 40, H, f32::NAN);
+    let mut uut = flat(30.0);
+    fill(&mut uut, 38, 50, 2, 1, 95.0); // blank side, hotter
+    fill(&mut uut, 40, 50, 2, 1, 90.0);
+    let rep = run(&gold, &uut);
+    assert_eq!(rep.anomalies.len(), 1);
+    let a = &rep.anomalies[0];
+    assert!(!a.no_reference);
+    assert_eq!((a.area_px, a.peak_uut_c, a.peak_gold_c, a.peak_env_delta_c), (4, 95.0, 30.0, 60.0));
+}
+
+#[test]
+fn a_part_over_the_alarm_is_found_when_nothing_could_be_compared() {
+    let mut uut = flat(30.0);
+    fill(&mut uut, 10, 50, 5, 5, 90.0);
+    assert_eq!(run(&flat(f32::NAN), &uut).verdict, Some(Verdict::Suspects));
+}
+
+#[test]
 fn thermal_only_alignment_says_the_board_was_not_verified() {
     let gold = frame(flat(30.0));
     let mut q = quality(true);

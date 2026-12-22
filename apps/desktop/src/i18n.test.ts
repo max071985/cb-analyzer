@@ -77,6 +77,11 @@ describe("Russian hints of a finding", () => {
     expect(formatAnomalyHints(hot({}), 0, "ru")).toHaveLength(hints.length - 1);
   });
 
+  it("names the alarm, not the reference, where the reference is blank", () => {
+    const [first] = formatAnomalyHints(hot({ no_reference: true, peak_gold_c: 80 }), 0, "ru");
+    expect(first).toBe("Горячая точка 90.0°C: выше аварийной температуры 80.0°C. В эталоне здесь нет температур.");
+  });
+
   it("does not say a spot is above the reference when it is not", () => {
     expect(formatAnomalyHints(hot({ peak_env_delta_c: -2 }), 0, "ru")[0]).toBe("Горячая точка 90.0°C.");
   });

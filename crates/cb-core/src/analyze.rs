@@ -41,6 +41,10 @@ pub struct ThermalAnomaly {
     /// The hottest pixels sit at the top of a calibrated-video scale: the real part may be hotter.
     #[serde(default)]
     pub at_scale_max: bool,
+    /// The reference has no temperature here, so only the absolute alarm applies:
+    /// `peak_gold_c` holds the alarm temperature and the deltas are measured from it.
+    #[serde(default)]
+    pub no_reference: bool,
 }
 
 /// Overall result, in the order the UI must check it. `None` in reports saved before 0.4.
@@ -213,6 +217,8 @@ pub fn analyze_aligned_board_with(
 
     let mut total_roi_pixels = 0usize;
     let mut reference_gap_pixels = 0usize;
+    // Over the alarm temperature where the reference is blank.
+    let mut alarm_in_gap = Vec::new();
     for y in 0..h {
         let ny = (y as f32 + 0.5) / h as f32;
         for x in 0..w {
@@ -231,6 +237,9 @@ pub fn analyze_aligned_board_with(
             let g = golden.temp_c[idx];
             if !g.is_finite() {
                 reference_gap_pixels += 1;
+                if aligned_uut_temp_c[idx] >= th.max_temp_alarm_c {
+                    alarm_in_gap.push(idx);
+                }
                 continue;
             }
             total_roi_pixels += 1;
@@ -334,6 +343,11 @@ pub fn analyze_aligned_board_with(
             hot_mask[idx] = is_hot;
             cold_mask[idx] = is_cold;
         }
+    }
+
+    for idx in alarm_in_gap {
+        hot_mask[idx] = true;
+        hot_delta[idx] = aligned_uut_temp_c[idx] - th.max_temp_alarm_c;
     }
 
     // Calibrated video: a connected area at the top of the scale is a suspect in itself, unless
@@ -663,9 +677,13 @@ fn collect_blobs(
         let mut y_max = 0usize;
         let mut sum_x = 0.0f64;
         let mut sum_y = 0.0f64;
+        // Where the reference is blank, deltas count from the alarm temperature. They are used
+        // only if no pixel of the area can be compared with the reference.
+        let first_compared = pixels.iter().copied().find(|&i| gold[i].is_finite());
+        let no_reference = first_compared.is_none();
         // The hottest pixel and the pixel that differs most need not be the same one.
         let mut temp_idx = pixels[0];
-        let mut dev_idx = pixels[0];
+        let mut dev_idx = first_compared.unwrap_or(pixels[0]);
 
         for &idx in &pixels {
             let (px, py) = (idx % w, idx / w);
@@ -678,7 +696,7 @@ fn collect_blobs(
             if (uut[idx], delta[idx]) > (uut[temp_idx], delta[temp_idx]) {
                 temp_idx = idx;
             }
-            if delta[idx] * sign > delta[dev_idx] * sign {
+            if (no_reference || gold[idx].is_finite()) && delta[idx] * sign > delta[dev_idx] * sign {
                 dev_idx = idx;
             }
         }
@@ -708,10 +726,14 @@ fn collect_blobs(
             temp_idx = dev_idx;
         }
         let peak_uut_c = uut[temp_idx];
-        let peak_gold_c = gold[temp_idx];
-        let peak_raw_delta_c = raw_delta[dev_idx];
-        let peak_rel_delta_c = peak_raw_delta_c - median_delta;
         let peak_env_delta_c = delta[dev_idx];
+        let (peak_gold_c, peak_raw_delta_c, peak_rel_delta_c) = if no_reference {
+            (th.max_temp_alarm_c, peak_env_delta_c, peak_env_delta_c)
+        } else {
+            let gold_idx = if gold[temp_idx].is_finite() { temp_idx } else { dev_idx };
+            let raw = raw_delta[dev_idx];
+            (gold[gold_idx], raw, raw - median_delta)
+        };
         let at_scale_max =
             polarity == AnomalyPolarity::Hot && uut_clip_c.is_some_and(|c| peak_uut_c >= c);
 
@@ -741,6 +763,12 @@ fn collect_blobs(
 
         let mut triage_hints =
             build_triage_hints(polarity, peak_uut_c, peak_env_delta_c, median_delta);
+        if no_reference {
+            triage_hints[0] = format!(
+                "Hotspot at {peak_uut_c:.1}°C, over the {:.1}°C alarm. The reference has no temperature here.",
+                th.max_temp_alarm_c
+            );
+        }
         if at_scale_max {
             triage_hints.insert(
                 1,
@@ -766,6 +794,7 @@ fn collect_blobs(
             matched_zones,
             triage_hints,
             at_scale_max,
+            no_reference,
         });
     }
 }

@@ -393,12 +393,13 @@ fn cmd_compare(
     println!("Anomalies  : {}", report.anomalies.len());
     for a in &report.anomalies {
         println!(
-            "  #{} {:?} ({:?}) area={}px UUT={:.1}C Gold={:.1}C EnvΔT={:+.1}C",
+            "  #{} {:?} ({:?}) area={}px UUT={:.1}C {}={:.1}C EnvΔT={:+.1}C",
             a.id,
             a.polarity,
             a.severity,
             a.area_px,
             a.peak_uut_c,
+            if a.no_reference { "Alarm" } else { "Gold" },
             a.peak_gold_c,
             a.peak_env_delta_c
         );

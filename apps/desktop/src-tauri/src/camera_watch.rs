@@ -113,8 +113,12 @@ impl Watch {
         self.failed_while_connected = 0;
         self.reported_unreachable = false;
 
-        if std::mem::take(&mut self.id_changed) && self.tracker.reseed_if_unrelated(&listing) {
-            report(self.error(None, OTHER_CAMERA.into(), false));
+        // A camera that is still starting up may list nothing at first, which settles nothing.
+        if self.id_changed && !listing.items.is_empty() {
+            self.id_changed = false;
+            if self.tracker.reseed_if_unrelated(&listing) {
+                report(self.error(None, OTHER_CAMERA.into(), false));
+            }
         }
 
         let update = self.tracker.update_listing(&listing);
@@ -463,6 +467,7 @@ mod tests {
         let camera = Fake::with([
             Ok(whole(&[item("o1", "FLIR0001.jpg")])),
             Err("gone".into()),
+            Ok(whole(&[])), // still starting up
             Ok(whole(&theirs)),
             Ok(whole(&theirs)),
             Ok(whole(&after)),

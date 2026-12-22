@@ -142,7 +142,9 @@ export function formatAnomalyHints(
     // The hottest pixel and the largest difference can be two different spots.
     const over = a.peak_env_delta_c > 0 ? ` (до ${sign}${a.peak_env_delta_c.toFixed(1)}°C выше эталона)` : "";
     return [
-      `Горячая точка ${atLeast}${a.peak_uut_c.toFixed(1)}°C${over}.`,
+      a.no_reference
+        ? `Горячая точка ${atLeast}${a.peak_uut_c.toFixed(1)}°C: выше аварийной температуры ${a.peak_gold_c.toFixed(1)}°C. В эталоне здесь нет температур.`
+        : `Горячая точка ${atLeast}${a.peak_uut_c.toFixed(1)}°C${over}.`,
       ...(a.at_scale_max
         ? ["Показание на верхней границе шкалы: деталь может быть намного горячее. Переснимите с более высоким максимумом шкалы."]
         : []),
