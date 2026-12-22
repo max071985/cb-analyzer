@@ -5,12 +5,13 @@ import { captureVideoBurstB64, safeFileStem } from "../../snapshot";
 import type { ImportedCameraCapture } from "../../types";
 import { useToast } from "../../ui";
 import { useStrings } from "../../useStrings";
+import { captureClipping, scalePixels } from "./clipping";
 import { strings } from "./strings";
 
 const PREF_TMIN = "cb-uvc-tmin";
 const PREF_TMAX = "cb-uvc-tmax";
 const PREF_MASK_HUD = "cb-uvc-mask-hud";
-/** Warn after a capture when more than this percentage of the picture hit an end of the scale. */
+/** Above this percentage of the picture the warning names the share; below it, "a small area". */
 const CLIP_WARN_PCT = 2;
 
 function readNum(key: string, fallback: number): number {
@@ -71,12 +72,26 @@ export function useUvcCalibration() {
   /** After a capture: say which end of the scale clipped and what to change. */
   const warnClipping = useCallback(
     (res: ImportedCameraCapture) => {
-      const hi = res.clipped_high_pct ?? 0;
-      const lo = res.clipped_low_pct ?? 0;
-      if (hi > CLIP_WARN_PCT) toast.show({ tone: "error", message: s.uvcClippedHigh(Math.round(hi), tMax) });
-      else if (lo > CLIP_WARN_PCT) toast.show({ tone: "error", message: s.uvcClippedLow(Math.round(lo), tMin) });
+      const found = captureClipping(
+        res.clipped_high_pct ?? 0,
+        res.clipped_low_pct ?? 0,
+        scalePixels(res.thermal_width, res.thermal_height, maskHud),
+        CLIP_WARN_PCT,
+      );
+      for (const c of found) {
+        const pct = Math.round(c.pct);
+        const message =
+          c.end === "high"
+            ? c.small
+              ? s.uvcSpotHigh(tMax)
+              : s.uvcClippedHigh(pct, tMax)
+            : c.small
+              ? s.uvcSpotLow(tMin)
+              : s.uvcClippedLow(pct, tMin);
+        toast.show({ tone: "error", message });
+      }
     },
-    [toast, s, tMin, tMax],
+    [toast, s, tMin, tMax, maskHud],
   );
 
   const captureAndImport = useCallback(

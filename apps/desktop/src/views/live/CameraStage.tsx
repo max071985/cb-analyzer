@@ -1,38 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Field, Select, Spinner } from "../../ui";
+import { Button, Field, Select, Spinner } from "../../ui";
 import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
+import { classifyStreamError, readCameraChoice, writeCameraChoice, type ErrKind } from "./cameraChoice";
 import styles from "./CameraSnapshotDialog.module.css";
 import { strings } from "./strings";
 
-type ErrKind = "none" | "denied" | "busy" | "lost" | "other";
 export type Cam = { state: "off" } | { state: "starting" } | { state: "live" } | { state: "error"; kind: ErrKind };
-
-const PREF_CAMERA = "cb-live-camera";
-
-function readPref(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function writePref(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // storage unavailable
-  }
-}
-
-function classify(e: unknown): ErrKind {
-  const name = e && typeof e === "object" && "name" in e ? String((e as { name: unknown }).name) : "";
-  if (name === "NotFoundError" || name === "OverconstrainedError" || name === "DevicesNotFoundError") return "none";
-  if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") return "denied";
-  if (name === "NotReadableError" || name === "AbortError" || name === "TrackStartError") return "busy";
-  return "other";
-}
 
 /** One USB/UVC video stream with device choice, shared by the camera dialogs. */
 export function useCameraStream() {
@@ -40,7 +14,7 @@ export function useCameraStream() {
   const [wantOn, setWantOn] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const [deviceId, setDeviceId] = useState(() => readPref(PREF_CAMERA) ?? "");
+  const [deviceId, setDeviceId] = useState(() => readCameraChoice().id);
   const [activeId, setActiveId] = useState("");
   const [videoRatio, setVideoRatio] = useState(4 / 3);
 
@@ -120,17 +94,13 @@ export function useCameraStream() {
         }
         if (cancelled) return;
         setActiveId(track?.getSettings().deviceId ?? "");
+        // So a later "missing" message can name the camera.
+        if (deviceId && track?.label) writeCameraChoice(deviceId, track.label);
         setCam({ state: "live" });
         void refreshDevices();
       } catch (e) {
         if (cancelled) return;
-        const kind = classify(e);
-        const name = e && typeof e === "object" && "name" in e ? String((e as { name: unknown }).name) : "";
-        if (deviceId && name === "OverconstrainedError") {
-          setDeviceId("");
-          return;
-        }
-        setCam({ state: "error", kind });
+        setCam({ state: "error", kind: classifyStreamError(e, deviceId) });
       }
     })();
 
@@ -141,11 +111,22 @@ export function useCameraStream() {
     };
   }, [wantOn, deviceId, attempt, refreshDevices]);
 
-  const selectDevice = useCallback((id: string) => {
-    setDeviceId(id);
-    writePref(PREF_CAMERA, id);
-    setWantOn(true);
-  }, []);
+  // A chosen camera that was missing is plugged in again.
+  const chosenPresent = !!deviceId && devices.some((d) => d.deviceId === deviceId);
+  useEffect(() => {
+    const c = camRef.current;
+    if (chosenPresent && c.state === "error" && c.kind === "missing") start();
+  }, [chosenPresent, start]);
+
+  const selectDevice = useCallback(
+    (id: string) => {
+      setDeviceId(id);
+      writeCameraChoice(id, devices.find((d) => d.deviceId === id)?.label ?? "");
+      setWantOn(true);
+      setAttempt((a) => a + 1);
+    },
+    [devices],
+  );
 
   return {
     videoRef,
@@ -157,6 +138,7 @@ export function useCameraStream() {
     deviceId,
     activeId,
     selectDevice,
+    chosenLabel: readCameraChoice().label,
     videoRatio,
     setVideoRatio,
   };
@@ -168,13 +150,17 @@ export type CameraStream = ReturnType<typeof useCameraStream>;
 export function CameraStage({ stream, barExtra }: { stream: CameraStream; barExtra?: ReactNode }) {
   const s = useStrings(strings);
   const { cam, live } = stream;
+  const missing = cam.state === "error" && cam.kind === "missing";
+  const missingName = stream.chosenLabel || s.missingUnnamed;
 
   let statusTitle = "";
   let statusHelp = "";
   if (cam.state === "error") {
     const k = cam.kind;
     statusTitle =
-      k === "none"
+      k === "missing"
+        ? s.missingTitle
+        : k === "none"
         ? s.noCameraTitle
         : k === "denied"
           ? s.deniedTitle
@@ -184,7 +170,9 @@ export function CameraStage({ stream, barExtra }: { stream: CameraStream; barExt
               ? s.lostTitle
               : s.otherTitle;
     statusHelp =
-      k === "none"
+      k === "missing"
+        ? s.missingHelp(missingName)
+        : k === "none"
         ? s.noCameraHelp
         : k === "denied"
           ? s.deniedHelp
@@ -220,6 +208,7 @@ export function CameraStage({ stream, barExtra }: { stream: CameraStream; barExt
               {cam.state === "starting" && <Spinner size={24} />}
               <p className={styles.title}>{statusTitle}</p>
               {statusHelp && <p className={styles.help}>{statusHelp}</p>}
+              {missing && <Button onClick={() => stream.selectDevice("")}>{s.useDefaultCamera}</Button>}
             </div>
           )}
         </div>
@@ -233,6 +222,9 @@ export function CameraStage({ stream, barExtra }: { stream: CameraStream; barExt
               disabled={stream.devices.length === 0}
             >
               {stream.devices.length === 0 && <option value="">{s.noCameraOption}</option>}
+              {missing && !stream.devices.some((d) => d.deviceId === stream.deviceId) && (
+                <option value={stream.deviceId}>{s.missingOption(missingName)}</option>
+              )}
               {stream.devices.map((d, i) => (
                 <option key={d.deviceId || i} value={d.deviceId}>
                   {d.label || s.cameraN(i + 1)}

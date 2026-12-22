@@ -118,7 +118,35 @@ export const strings = defineStrings({
     calibratedVideo: "Calibrated video",
     watchFolder: "Watch folder",
     watchingFolder: (dir: string) => `Watching ${dir} (click to stop)`,
-    watchHint: "New .jpg/.fff files in the watched folder become this side’s 16-bit reference.",
+    watchHint: "A new capture from the watched folder or the camera becomes this side’s reference if it has none. If it has one, you are asked first.",
+
+    // a capture arrived for a side that has a reference
+    replaceAsk: (side: "front" | "back", name: string) => `Replace the ${side} reference with ${name}?`,
+    replaceYes: "Replace",
+    replaceNo: "Keep",
+    moreArrived: (n: number) => `This is the latest capture. Earlier ones not offered: ${n}.`,
+    notUsed: (name: string, path: string) =>
+      `${name} was not made a reference, because the board editor was closed. The file is at ${path}`,
+
+    // advanced limits
+    advanced: "Advanced limits",
+    advancedChanged: "Changed",
+    hotAbs: "Hot limit, direct difference",
+    hotAbsHint: "Also flags spots this much hotter than the reference, without allowing for the rest of the board being warmer. Above 0, up to 200.",
+    coldAbs: "Cold limit, direct difference",
+    coldAbsHint: "Also flags spots this much colder than the reference, without allowing for the rest of the board being colder. Below 0, down to −200.",
+    alarm: "Alarm temperature",
+    alarmHint: "Anything this hot is flagged, whatever the reference shows. 0 to 500.",
+    spot: "Smallest spot",
+    spotHint: "Smaller areas are ignored. 1 to 200 pixels of the thermal image.",
+    tolerance: "Edge tolerance",
+    toleranceHint: "How far the reference may be shifted before a difference counts. 0 to 16 pixels.",
+    emissivity: "Emissivity override",
+    emissivityHint: "Leave empty to use the value stored in each capture. 0.05 to 1.",
+    px: "px",
+    raised: (abs: string) => `The direct difference limit under Advanced limits is now ${abs} °C to match.`,
+    absDecides: (abs: string) =>
+      `Spots are already flagged from ${abs} °C: the direct difference limit under Advanced limits is tighter.`,
   },
   ru: {
     choose: "Выберите плату",
@@ -230,7 +258,34 @@ export const strings = defineStrings({
     calibratedVideo: "Калиброванное видео",
     watchFolder: "Следить за папкой",
     watchingFolder: (dir: string) => `Слежу за ${dir} (нажмите, чтобы остановить)`,
-    watchHint: "Новые файлы .jpg/.fff из папки станут 16-битным эталоном для этой стороны.",
+    watchHint: "Новый снимок из папки или с камеры станет эталоном этой стороны, если эталона ещё нет. Если есть, сначала появится вопрос.",
+
+    replaceAsk: (side: "front" | "back", name: string) =>
+      `Заменить эталон ${side === "front" ? "лицевой" : "обратной"} стороны на ${name}?`,
+    replaceYes: "Заменить",
+    replaceNo: "Оставить",
+    moreArrived: (n: number) => `Это последний снимок. Более ранних, не предложенных: ${n}.`,
+    notUsed: (name: string, path: string) =>
+      `${name} не стал эталоном, потому что редактор платы закрыт. Файл находится здесь: ${path}`,
+
+    advanced: "Дополнительные пороги",
+    advancedChanged: "Изменено",
+    hotAbs: "Порог перегрева по прямой разнице",
+    hotAbsHint: "Дополнительно отмечает участки горячее эталона на эту величину, без поправки на общий нагрев платы. Больше 0, не более 200.",
+    coldAbs: "Порог недогрева по прямой разнице",
+    coldAbsHint: "Дополнительно отмечает участки холоднее эталона на эту величину, без поправки на общее охлаждение платы. Меньше 0, не ниже −200.",
+    alarm: "Аварийная температура",
+    alarmHint: "Всё, что нагрето до этой температуры, отмечается независимо от эталона. От 0 до 500.",
+    spot: "Наименьшее пятно",
+    spotHint: "Участки меньшего размера пропускаются. От 1 до 200 пикселей тепловизионного изображения.",
+    tolerance: "Допуск на краях",
+    toleranceHint: "На сколько эталон может быть сдвинут, чтобы разница ещё не считалась. От 0 до 16 пикселей.",
+    emissivity: "Излучательная способность",
+    emissivityHint: "Оставьте пустым, чтобы брать значение из каждого снимка. От 0,05 до 1.",
+    px: "пикс.",
+    raised: (abs: string) => `Порог по прямой разнице в дополнительных порогах теперь тоже ${abs} °C.`,
+    absDecides: (abs: string) =>
+      `Участки отмечаются уже с ${abs} °C: порог по прямой разнице в дополнительных порогах строже.`,
   },
 });
 
