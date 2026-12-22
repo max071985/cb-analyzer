@@ -1,18 +1,23 @@
 import { useState } from "react";
+import { useI18n } from "../../i18n";
+import { useStore } from "../../state/SessionProvider";
 import { captureVideoFrameCanvas, safeFileStem, saveCanvasSnapshot } from "../../snapshot";
 import { Button, Dialog, Field, Select, Switch, useToast } from "../../ui";
 import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
 import { CameraStage, useCameraStream } from "./CameraStage";
 import styles from "./CameraSnapshotDialog.module.css";
+import { formatTaken } from "./cameraFiles";
 import { strings } from "./strings";
 import type { CaptureTarget } from "../../state/cameraWatch";
-import { useFlirStorage } from "./useFlirStorage";
+import { useFlirStorage, type ImportOrigin } from "./useFlirStorage";
 
 export interface CameraSnapshotDialogProps {
   defaultStem?: string;
   importActionLabel?: string;
-  onImportCapture?: (localPath: string, target?: CaptureTarget) => void | Promise<void>;
+  /** Where an import belongs; the session's board and side when omitted. */
+  target?: CaptureTarget;
+  onImportCapture?: (localPath: string, target?: CaptureTarget, origin?: ImportOrigin) => void | Promise<void>;
   onClose(): void;
 }
 
@@ -28,14 +33,22 @@ function formatSizeKb(bytes: number): string {
 export function CameraSnapshotDialog({
   defaultStem = "camera",
   importActionLabel,
+  target,
   onImportCapture,
   onClose,
 }: CameraSnapshotDialogProps) {
   const s = useStrings(strings);
   const toast = useToast();
+  const { locale } = useI18n();
+  const store = useStore();
   const flir = useFlirStorage({
     autoImportDefault: !!onImportCapture,
-    onImported: onImportCapture ? (path) => onImportCapture(path) : undefined,
+    getTarget: () => {
+      if (target) return target;
+      const rec = store.current;
+      return rec ? { boardId: rec.profile.id, side: store.state.side } : null;
+    },
+    onImported: onImportCapture ? (path, to, origin) => onImportCapture(path, to ?? undefined, origin) : undefined,
   });
   const stream = useCameraStream();
   const { cam, live } = stream;
@@ -74,7 +87,7 @@ export function CameraSnapshotDialog({
           <Button disabled={!live || saving} onClick={() => void saveSnapshot()}>
             {saving ? s.savingSnapshot : s.savePreviewPng}
           </Button>
-          {flir.activeCamera && flir.selectedCapture && (
+          {flir.activeCamera && flir.selectedCapture && !flir.pickedMissing && (
             <Button disabled={flir.importing} onClick={() => void flir.saveSelectedRaw()}>
               {s.saveRadiometricJpg}
             </Button>
@@ -88,13 +101,12 @@ export function CameraSnapshotDialog({
             <Button
               variant="primary"
               icon="camera"
-              disabled={!flir.selectedCapture || flir.importing || !flir.activeCamera.is_flir}
+              disabled={flir.importing || !flir.activeCamera.is_flir}
               onClick={() => void flir.importSelected()}
             >
               {flir.importing
                 ? s.importingCapture
-                : (importActionLabel ??
-                  (flir.selectedObjectId === flir.captures[0]?.object_id ? s.importLatest : s.importSelected))}
+                : (importActionLabel ?? (flir.isPicked ? s.importSelected : s.importLatest))}
             </Button>
           )}
         </>
@@ -137,8 +149,19 @@ export function CameraSnapshotDialog({
                 {s.usbNotFlir(flir.activeCamera.friendly_name || flir.activeCamera.description || "USB")}
               </p>
             )}
-            {flir.activeCamera?.is_flir && flir.captures.length === 0 && (
+            {flir.activeCamera?.is_flir && !flir.listError && flir.captures.length === 0 && (
               <p className={styles.flirStatus}>{s.usbNoCaptures}</p>
+            )}
+            {flir.activeCamera && flir.listError && (
+              <p className={styles.flirStatus} role="alert">
+                {s.listFailed(flir.listError)} <Button size="sm" onClick={() => void flir.retryListing()}>{s.retry}</Button>
+              </p>
+            )}
+            {flir.watchError && (
+              <p className={styles.flirStatus} role="alert">
+                {s.watchFailed(flir.watchError)}{" "}
+                <Button size="sm" onClick={() => flir.setAutoImport(true)}>{s.retry}</Button>
+              </p>
             )}
             {flir.activeCamera?.is_flir && onImportCapture && !flir.autoImport && flir.captures.length > 0 && (
               <p className={styles.flirStatus}>{s.usbAutoOff}</p>
@@ -148,11 +171,16 @@ export function CameraSnapshotDialog({
                 <div className={styles.captureSelect}>
                   <Field label={s.cameraCaptures}>
                     <Select
-                      value={flir.selectedObjectId}
-                      onChange={(e) => flir.setSelectedObjectId(e.target.value)}
+                      value={flir.selectedCapture?.object_id ?? ""}
+                      onChange={(e) => flir.select(e.target.value)}
                       disabled={flir.captures.length === 0}
                     >
-                      {flir.captures.length === 0 && <option value="">{s.noCameraCaptures}</option>}
+                      {flir.captures.length === 0 && !flir.pickedMissing && <option value="">{s.noCameraCaptures}</option>}
+                      {flir.pickedMissing && flir.selectedCapture && (
+                        <option value={flir.selectedCapture.object_id}>
+                          {s.selectedMissing(flir.selectedCapture.file_name)}
+                        </option>
+                      )}
                       {flir.captures.map((c) => (
                         <option key={c.object_id} value={c.object_id}>
                           {`${c.file_name} (${formatSizeKb(c.size_bytes)})`}
@@ -162,10 +190,23 @@ export function CameraSnapshotDialog({
                   </Field>
                 </div>
                 {onImportCapture && (
-                  <Switch checked={flir.autoImport} label={s.autoImport} onChange={flir.setAutoImport} />
+                  <Switch
+                    checked={flir.autoImport}
+                    disabled={!flir.activeCamera.is_flir}
+                    label={s.autoImport}
+                    onChange={flir.setAutoImport}
+                  />
                 )}
               </div>
             )}
+            {flir.activeCamera && flir.selectedCapture && (
+              <p className={styles.flirStatus} role="status">
+                {flir.pickedMissing
+                  ? s.selectedMissing(flir.selectedCapture.file_name)
+                  : (flir.isPicked ? s.selectedFile : s.latestFile)(formatTaken(flir.selectedCapture, locale))}
+              </p>
+            )}
+            {flir.activeCamera && flir.truncated && <p className={styles.flirStatus}>{s.listTruncated}</p>}
           </div>
           <p className={styles.flirStatus}>{flir.activeCamera && flir.autoImport ? s.autoImportHint : s.uvcNote}</p>
         </div>
