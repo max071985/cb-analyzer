@@ -57,7 +57,7 @@ export const strings = defineStrings({
     suspects: (n: number) => `${n} ${en.select(n) === "one" ? "suspect" : "suspects"}`,
     noSuspects: "No suspects found",
     noSuspectsNote: "No heat difference beyond the thresholds. That is all this check can say.",
-    noSuspectsPartial: "No suspects found in the checked area only",
+    noSuspectsPartial: "No suspects found, but only part of the board was checked",
     notCheckedTitle: "Not checked",
     notCheckedBody:
       "Too little of the board could be compared to say anything. Check the masks and the board area, or reframe so the whole board is in the picture.",

@@ -333,19 +333,21 @@ export function Panel(p: PanelProps) {
 }
 
 /** A count alone would make a weak or unchecked result look like a clean one. */
-function HistoryMeta({ record, side, weak, notChecked }: { record: InspectionRecord; side: string; weak: string; notChecked: string }) {
+export function HistoryMeta({ record, side, weak, notChecked }: { record: InspectionRecord; side: string; weak: string; notChecked: string }) {
   const v = verdictOf(record.report);
   const flag = v === "weak" ? weak : v === "not_checked" ? notChecked : null;
   return (
-    <span className={styles.hMeta} data-verdict={v}>
-      {side} · {record.report.anomalies.length}
+    <>
+      <span className={styles.hMeta} data-verdict={v}>
+        {side} · {record.report.anomalies.length}
+      </span>
       {flag && (
         <span className={styles.hFlag}>
           <Icon name="warning" size={16} />
           {flag}
         </span>
       )}
-    </span>
+    </>
   );
 }
 

@@ -206,6 +206,46 @@ describe("failed captures in a batch", () => {
   });
 });
 
+describe("retrying", () => {
+  const noFront = () => [{ ...boards[0], golden_front_file: null }, boards[1]];
+
+  it("never turns a listed failed capture into the reference", async () => {
+    await store.dropPaths(["good.jpg", "bad.jpg"]);
+    await flush();
+    boards = noFront();
+    await store.refreshBoards();
+    store.retryFailure("a", "front", store.state.failures[key][0].id);
+    await flush();
+    expect(m.uploadGoldenFromPath).not.toHaveBeenCalled();
+    expect(store.state.failures[key]).toHaveLength(1);
+    expect(toasts.at(-1)?.message).toBe(strings.en.noReferenceNow);
+  });
+
+  it("remembers the video scale when a failed reference upload is retried", async () => {
+    boards = noFront();
+    await store.refreshBoards();
+    m.uploadGoldenFromPath.mockRejectedValueOnce(new Error("disk full")).mockResolvedValueOnce({ record: board("a") });
+    const scale = { min: 20, max: 60 };
+    store.inspectPath("ref.fff", { scale: scale as never });
+    await flush();
+    expect(store.state.errors[key]).toMatchObject({ kind: "reference", scale });
+  });
+
+  it("forgets the error once a late reference upload has landed", async () => {
+    boards = noFront();
+    await store.refreshBoards();
+    vi.useFakeTimers();
+    const late = deferred<{ record: ProfileRecord }>();
+    m.uploadGoldenFromPath.mockReturnValueOnce(late.promise);
+    store.inspectPath("ref.jpg");
+    await vi.advanceTimersByTimeAsync(RUN_TIMEOUT_MS);
+    expect(store.state.errors[key]?.path).toBe("ref.jpg");
+    late.resolve({ record: board("a") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.state.errors[key]).toBeUndefined();
+  });
+});
+
 describe("hung inspection", () => {
   it("lets the queue go on after the time limit and ignores the late answer", async () => {
     vi.useFakeTimers();
@@ -291,6 +331,20 @@ describe("board import", () => {
     await done;
     expect(store.state.results[key]).toBeUndefined();
     expect(store.state.mode).toBe("fixed");
+  });
+
+  it("marks results stale when a failed replace still changed the settings", async () => {
+    store.inspectPath("one.jpg");
+    await flush();
+    m.previewProfileBundle.mockResolvedValue(preview(boards[0]));
+    m.importProfileBundle.mockImplementation(async () => {
+      boards = [board("a", { thresholds: { ...blankProfile().thresholds, hot_rel_delta_c: 9 } }), boards[1]];
+      throw new Error("half done");
+    });
+    const done = store.importBoard("a.cbprofile");
+    await answer("replace");
+    await done;
+    expect(store.state.stale[key]).toBe(true);
   });
 
   it("refreshes the board list after a failed import", async () => {

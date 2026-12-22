@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { safeFileStem, saveCanvasSnapshot } from "../../snapshot";
 import { alignPictures } from "../../state/results";
@@ -177,8 +177,9 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
   const guide = error ? captureGuide(error.message, locale, { mode: error.mode, hasPath: !!error.path }) : null;
   // A poor match is a warning over the view from before the capture, not an error screen.
   const poorMatch = !!error && !pending && guide?.id === "poorMatch";
+  // keyed, so an open dialog keeps its corners when the screen behind it changes
   const overlays = (
-    <>
+    <Fragment key="overlays">
       {cameraDialog}
       {aligning && (
         <ManualAlign
@@ -202,7 +203,7 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
           onCancel={() => store.cancelPoorMatch(id, side)}
         />
       )}
-    </>
+    </Fragment>
   );
 
   if (error && guide && !pending && !poorMatch) {

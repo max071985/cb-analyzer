@@ -18,7 +18,8 @@
 .flagged { display: flex; align-items: flex-start; gap: var(--s2); }
 .flagged > svg { flex: none; margin-top: 2px; color: var(--warn); }
 .cautionText { font-size: var(--fs-sm); line-height: 1.45; }
-.hFlag { display: inline-flex; align-items: center; gap: 2px; margin-left: var(--s2); color: var(--text); }
+/* on its own line, so it does not squeeze the file name */
+.hFlag { grid-column: 1 / -1; order: 1; display: flex; align-items: center; gap: var(--s1); }
 .hFlag > svg { color: var(--warn); }
 
 /* ---- findings ---- */

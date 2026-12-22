@@ -1,9 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { alignPictures } from "../../state/results";
-import type { AnalysisReport, InspectionPayload } from "../../types";
+import type { AnalysisReport, InspectionPayload, InspectionRecord } from "../../types";
 import { captureGuide } from "./guide";
-import { Panel, type PanelProps } from "./Panel";
+import { HistoryMeta, Panel, type PanelProps } from "./Panel";
 import { ErrorState } from "./StageStates";
 import { strings } from "./strings";
 
@@ -110,6 +110,16 @@ describe("verdict panel", () => {
     expect(html).toContain(en.staleTitle);
     expect(html).toContain(en.inspectAgain);
     expect(html).not.toContain(en.alignByHand);
+  });
+});
+
+describe("recent list", () => {
+  it("flags an old weak row instead of showing only its count", () => {
+    const record = { report: { anomalies: [], alignment: { passed: false }, stats: {} } } as unknown as InspectionRecord;
+    const html = renderToStaticMarkup(<HistoryMeta record={record} side="Front" weak={en.historyWeak} notChecked={en.historyNotChecked} />);
+    // the visible mark, not just the attribute
+    expect(html).toContain(`</svg>${en.historyWeak}<`);
+    expect(html).toContain('data-verdict="weak"');
   });
 });
 
