@@ -120,6 +120,23 @@ const REASONS: [RegExp, string][] = [
   [/^Tried 3 times: /, "Три попытки не удались: "],
   [/^Watching it failed: /, "Сбой слежения: "],
   [/^The files on the camera cannot be read \(/, "Файлы на камере не читаются ("],
+  // Updates
+  [/^Could not reach GitHub/, "Нет связи с GitHub. Проверьте подключение к интернету и повторите."],
+  [/^The download was interrupted/, "Загрузка прервалась. Проверьте подключение к интернету и повторите."],
+  [/^The download is damaged/, "Загруженный файл повреждён. Повторите."],
+  [/^GitHub API rate limit reached/, "Слишком много запросов к GitHub. Повторите позже."],
+  [/^Could not save the download: /, "Не удалось сохранить загрузку: "],
+  [/^Could not read the download: /, "Не удалось прочитать загруженный файл: "],
+  [/^The program folder cannot be changed: /, "Нельзя изменить папку программы: "],
+  [/^Your data could not be backed up, so nothing was changed: /, "Не удалось сделать копию данных, поэтому ничего не изменено: "],
+  [/^The update could not be started: /, "Не удалось начать обновление: "],
+  [/^The download could not be unpacked: /, "Не удалось распаковать загруженный файл: "],
+  [/^The program files could not be replaced: /, "Не удалось заменить файлы программы: "],
+  [/^The program files were not replaced/, "Файлы программы не заменились."],
+  [/^The setup program could not be started: /, "Не удалось запустить установщик: "],
+  [/^The setup program failed \(/, "Установщик завершился с ошибкой ("],
+  [/^The installation was cancelled/, "Установка отменена."],
+  [/^An update is already in progress/, "Обновление уже выполняется."],
 ];
 
 export function formatReason(message: string, locale: Locale): string {

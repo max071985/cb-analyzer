@@ -14,6 +14,7 @@ import { resolveColors } from "./resolve";
 import styles from "./SettingsDialog.module.css";
 import { strings } from "./strings";
 import { ThemeThumb } from "./ThemeThumb";
+import { UpdateDialog } from "./UpdateDialog";
 import { isAheadOfRelease } from "./version";
 
 export interface SettingsDialogProps {
@@ -74,6 +75,9 @@ export function SettingsDialog({ showUpdates = false, onClose }: SettingsDialogP
   const updateResult = asked || found?.status === "update_available" ? found : null;
   const [older, setOlder] = useState<ReleaseEntry[] | "loading" | { error: string } | null>(null);
   const updatesSection = useRef<HTMLElement>(null);
+  /** The version being installed, and the older one waiting for a yes. */
+  const [installing, setInstalling] = useState<string | null>(null);
+  const [goingBack, setGoingBack] = useState<string | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const group = useRef<HTMLDivElement>(null);
   const headingId = useId();
@@ -315,6 +319,7 @@ export function SettingsDialog({ showUpdates = false, onClose }: SettingsDialogP
                 <div className={styles.updateTitle}>
                   {s.updateAvailable(updateResult.latest_version ?? "")}
                 </div>
+                {updateResult.installable && <p className={styles.olderNote}>{s.updateKeeps}</p>}
                 {(updateResult.release_name || updateDate) && (
                   <div className={styles.updateMeta}>
                     {[updateResult.release_name, updateDate].filter(Boolean).join(" · ")}
@@ -330,7 +335,17 @@ export function SettingsDialog({ showUpdates = false, onClose }: SettingsDialogP
                   </details>
                 )}
                 <div className={styles.updateActions}>
-                  {updateResult.download_url && (
+                  {updateResult.installable && (
+                    <Button
+                      data-update-action
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setInstalling(updateResult.latest_version)}
+                    >
+                      {s.updateNow}
+                    </Button>
+                  )}
+                  {updateResult.download_url && !updateResult.installable && (
                     <Button
                       data-update-action
                       variant="primary"
@@ -370,7 +385,7 @@ export function SettingsDialog({ showUpdates = false, onClose }: SettingsDialogP
               {older && typeof older === "object" && !Array.isArray(older) && (
                 <p className={cx(styles.updateStatus, styles.updateErr)} role="status">{s.olderFailed} {older.error}</p>
               )}
-              {Array.isArray(older) && <OlderVersions list={older} onOpen={(url) => void openRelease(url)} />}
+              {Array.isArray(older) && <OlderVersions list={older} onOpen={(url) => void openRelease(url)} onInstall={setGoingBack} />}
             </div>
           </section>
 
@@ -391,19 +406,37 @@ export function SettingsDialog({ showUpdates = false, onClose }: SettingsDialogP
           onCancel={() => setRemoving(null)}
         />
       )}
+      {goingBack && (
+        <ConfirmDialog
+          title={s.olderConfirm(goingBack)}
+          body={s.olderKeeps}
+          confirmLabel={s.olderGo}
+          onConfirm={() => {
+            setInstalling(goingBack);
+            setGoingBack(null);
+          }}
+          onCancel={() => setGoingBack(null)}
+        />
+      )}
+      {installing && <UpdateDialog version={installing} onClose={() => setInstalling(null)} />}
     </>
   );
 }
 
-function OlderVersions({ list, onOpen }: { list: ReleaseEntry[]; onOpen(url: string): void }) {
+interface OlderVersionsProps {
+  list: ReleaseEntry[];
+  onOpen(url: string): void;
+  onInstall(version: string): void;
+}
+
+function OlderVersions({ list, onOpen, onInstall }: OlderVersionsProps) {
   const s = useStrings(strings);
   const { locale } = useI18n();
   if (list.length === 0) return <p className={styles.updateStatus} role="status">{s.olderNone}</p>;
-  const portable = list.some((r) => r.asset_name?.toLowerCase().endsWith("portable.zip"));
   return (
     <div className={styles.updateBox} data-testid="older-versions">
       <p className={styles.olderNote}>{s.olderKeeps}</p>
-      <p className={styles.olderNote}>{portable ? s.olderPortable : s.olderInstall}</p>
+      {!list.some((r) => r.installable) && <p className={styles.olderNote}>{s.olderInstall}</p>}
       <ul className={styles.older}>
         {list.map((r) => (
           <li key={r.version}>
@@ -411,18 +444,34 @@ function OlderVersions({ list, onOpen }: { list: ReleaseEntry[]; onOpen(url: str
             <span className={styles.updateMeta}>
               {[formatDate(r.published_at, locale), r.current && s.installedVersion].filter(Boolean).join(" · ")}
             </span>
-            <Button
-              size="sm"
-              title={r.asset_name ?? undefined}
-              aria-label={r.download_url ? s.downloadVersion(r.version) : s.viewVersion(r.version)}
-              onClick={() => onOpen(r.download_url ?? r.release_url)}
-            >
-              {r.download_url ? s.downloadUpdate : s.viewRelease}
-            </Button>
+            <OlderAction r={r} onOpen={onOpen} onInstall={onInstall} />
           </li>
         ))}
       </ul>
     </div>
+  );
+}
+
+/** Installs, downloads or shows a version, whichever is the most this copy can do with it. */
+function OlderAction({ r, onOpen, onInstall }: { r: ReleaseEntry } & Omit<OlderVersionsProps, "list">) {
+  const s = useStrings(strings);
+  if (r.installable && !r.current) {
+    return (
+      <Button size="sm" aria-label={s.installOlderVersion(r.version)} onClick={() => onInstall(r.version)}>
+        {s.installOlder}
+      </Button>
+    );
+  }
+  const download = r.installable ? null : r.download_url;
+  return (
+    <Button
+      size="sm"
+      title={download ? (r.asset_name ?? undefined) : undefined}
+      aria-label={download ? s.downloadVersion(r.version) : s.viewVersion(r.version)}
+      onClick={() => onOpen(download ?? r.release_url)}
+    >
+      {download ? s.downloadUpdate : s.viewRelease}
+    </Button>
   );
 }
 

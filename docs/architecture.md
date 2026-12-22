@@ -94,6 +94,7 @@ Each PCB model/revision has an independent **Board Profile** (`BoardProfile`) ma
 
 - **Workstation (Offline-First):** All profiles, Golden baselines, thermal captures, and repair logs live locally in **SQLite** + content-addressed blob storage. Works 100% offline with `< 300 MB` RAM.
 - **Air-Gapped Sharing:** Profiles export/import as self-contained `.cbprofile` archives.
+- **Updates:** The app downloads the build for its own kind of installation (setup program, MSI or portable archive) from GitHub Releases, checks its SHA-256, backs up the data folder and hands over to a copy of itself. That helper waits for the app to close, replaces the program files and starts the app again whether or not that worked. The data folder is never moved. See `install.rs` and `updater.rs`.
 - **Company / Multi-Branch Sync (Milestone 3):** Optional **Axum + PostgreSQL** hub server on the shop LAN or corporate VPN. Workstations push/pull profile updates and verified repair cases via delta sync while remaining fully functional offline.
 
 ---

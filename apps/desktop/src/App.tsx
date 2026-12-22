@@ -4,6 +4,7 @@ import { hasReference, resultKey } from "./state/session";
 import { SessionProvider, useSessionState, useStore } from "./state/SessionProvider";
 import { strings } from "./state/strings";
 import { UpdateChip } from "./state/UpdateChip";
+import { UpdateOutcome } from "./state/UpdateOutcome";
 import { Button, IconButton, Icon, Segmented } from "./ui";
 import { useStrings } from "./useStrings";
 import type { BoardSide } from "./types";
@@ -139,6 +140,7 @@ function Shell() {
       )}
       {st.importAsk && <ImportDialog ask={st.importAsk} />}
       {settings && <SettingsDialog showUpdates={settings === "updates"} onClose={() => setSettings(false)} />}
+      <UpdateOutcome />
       <DropOverlay st={st} />
     </div>
   );
