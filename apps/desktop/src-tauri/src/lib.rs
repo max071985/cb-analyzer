@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod camera_watch;
 mod export;
 mod slot;
 pub mod themes;
@@ -160,7 +161,10 @@ struct CameraWatchHandle {
 impl Drop for CameraWatchHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(j) = self.join.take() {
+        // A watch that ended by itself drops its handle from its own thread.
+        if let Some(j) = self.join.take()
+            && j.thread().id() != std::thread::current().id()
+        {
             let _ = j.join();
         }
     }
@@ -170,7 +174,7 @@ struct AppState {
     store: Mutex<Store>,
     cache: Mutex<Caches>,
     watch: Mutex<slot::Slot<watch::Session>>,
-    camera_watch: Mutex<Option<CameraWatchHandle>>,
+    camera_watch: Mutex<slot::Slot<CameraWatchHandle>>,
     data_dir: PathBuf,
     themes_dir: PathBuf,
 }
@@ -417,7 +421,8 @@ pub fn analysis_context(
         uut_calibration: Some(uut.calibration.clone()),
         golden_scale,
         uut_scale,
-        emissivity_overridden: profile.emissivity_override.is_some(),
+        // Calibrated video is always decoded without the board's override.
+        emissivity_overridden: profile.emissivity_override.is_some() && !is_calibrated_video(uut),
     }
 }
 
@@ -979,6 +984,8 @@ pub struct ImportedCameraCapture {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CameraCaptureEvent {
+    /// The ID given to `start_camera_watch`; `device_id` differs after a reconnect.
+    pub watched_device_id: String,
     pub device_id: String,
     pub object_id: String,
     pub file_name: String,
@@ -1008,15 +1015,14 @@ fn write_exact_capture(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-fn download_and_validate_capture(
-    device_id: &str,
-    object_id: &str,
+/// Checks a capture read from the camera and stores it.
+fn store_camera_capture(
+    bytes: &[u8],
     file_name: &str,
     imports_dir: &Path,
     save_to_path: Option<&Path>,
 ) -> Result<ImportedCameraCapture, String> {
-    let bytes = cb_camera::read_capture_bytes(device_id, object_id).map_err(err_text)?;
-    let frame = decode_flir_rjpeg_bytes(&bytes, file_name.to_string(), None).map_err(err_text)?;
+    let frame = decode_flir_rjpeg_bytes(bytes, file_name.to_string(), None).map_err(err_text)?;
     let local_path = match save_to_path {
         Some(target) => {
             let validated = validate_save_extension(
@@ -1025,9 +1031,9 @@ fn download_and_validate_capture(
                 "jpg",
                 "Radiometric captures must be saved as .jpg, .jpeg, or .fff.",
             )?;
-            write_exact_capture(&validated, &bytes)?
+            write_exact_capture(&validated, bytes)?
         }
-        None => cb_camera::write_unique_capture(imports_dir, file_name, &bytes).map_err(err_text)?,
+        None => cb_camera::write_unique_capture(imports_dir, file_name, bytes).map_err(err_text)?,
     };
     Ok(ImportedCameraCapture {
         local_path: local_path.display().to_string(),
@@ -1047,25 +1053,79 @@ fn list_flir_cameras() -> Result<Vec<cb_camera::CameraDeviceInfo>, String> {
     cb_camera::list_cameras().map_err(err_text)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CameraCaptureList {
+    pub items: Vec<cb_camera::CameraCaptureItem>,
+    /// The camera holds, or may hold, more than is listed.
+    pub truncated: bool,
+}
+
+impl From<cb_camera::CaptureListing> for CameraCaptureList {
+    fn from(listing: cb_camera::CaptureListing) -> Self {
+        Self {
+            truncated: listing.truncated || listing.incomplete,
+            items: listing.items,
+        }
+    }
+}
+
 #[tauri::command(async)]
 fn list_flir_camera_captures(
     device_id: String,
     limit: Option<usize>,
-) -> Result<Vec<cb_camera::CameraCaptureItem>, String> {
-    cb_camera::list_captures(&device_id, limit).map_err(err_text)
+) -> Result<CameraCaptureList, String> {
+    let cameras = cb_camera::list_cameras().map_err(err_text)?;
+    camera_watch::require_flir(&cameras, &device_id)?;
+    cb_camera::list_captures_detailed(&device_id, limit)
+        .map(CameraCaptureList::from)
+        .map_err(err_text)
+}
+
+/// What the interface knows about a listed file, if it sent enough to verify it.
+fn listed_item(
+    object_id: &str,
+    file_name: &str,
+    folder_path: Option<String>,
+    size_bytes: Option<u64>,
+    modified_epoch_ms: Option<i64>,
+) -> Option<cb_camera::CameraCaptureItem> {
+    Some(cb_camera::CameraCaptureItem {
+        object_id: object_id.to_string(),
+        file_name: file_name.to_string(),
+        folder_path: folder_path.unwrap_or_default(),
+        size_bytes: size_bytes?,
+        modified_epoch_ms,
+    })
 }
 
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 fn import_flir_camera_capture(
     device_id: String,
     object_id: String,
     file_name: String,
     save_to_path: Option<String>,
+    folder_path: Option<String>,
+    size_bytes: Option<u64>,
+    modified_epoch_ms: Option<i64>,
     state: State<'_, AppState>,
 ) -> Result<ImportedCameraCapture, String> {
     let imports_dir = state.data_dir.join("camera-imports");
     let target = save_to_path.as_deref().map(Path::new);
-    download_and_validate_capture(&device_id, &object_id, &file_name, &imports_dir, target)
+    let listed = listed_item(
+        &object_id,
+        &file_name,
+        folder_path,
+        size_bytes,
+        modified_epoch_ms,
+    );
+    let bytes = match &listed {
+        // Object IDs get reused: make sure this one still names the listed file.
+        Some(item) => cb_camera::read_capture_checked(&device_id, item),
+        None => cb_camera::read_capture_bytes(&device_id, &object_id),
+    }
+    .map_err(err_text)?;
+    store_camera_capture(&bytes, &file_name, &imports_dir, target)
 }
 
 #[tauri::command(async)]
@@ -1087,93 +1147,77 @@ fn sleep_checking_stop(stop: &AtomicBool, total: std::time::Duration) -> bool {
     stop.load(Ordering::Relaxed)
 }
 
+struct UsbCamera {
+    imports_dir: PathBuf,
+}
+
+impl camera_watch::Camera for UsbCamera {
+    fn cameras(&self) -> Result<Vec<cb_camera::CameraDeviceInfo>, String> {
+        cb_camera::list_cameras().map_err(err_text)
+    }
+
+    fn list(&self, device_id: &str) -> Result<cb_camera::CaptureListing, String> {
+        cb_camera::list_captures_detailed(device_id, None).map_err(err_text)
+    }
+
+    fn import(
+        &self,
+        device_id: &str,
+        item: &cb_camera::CameraCaptureItem,
+    ) -> Result<ImportedCameraCapture, String> {
+        let bytes = cb_camera::read_capture_checked(device_id, item).map_err(err_text)?;
+        store_camera_capture(&bytes, &item.file_name, &self.imports_dir, None)
+    }
+}
+
 #[tauri::command(async)]
 fn start_camera_watch(
     device_id: String,
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let imports_dir = state.data_dir.join("camera-imports");
-    let initial = cb_camera::list_captures(&device_id, None).map_err(err_text)?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop2 = stop.clone();
-
-    let join = std::thread::Builder::new()
-        .name("cb-camera-watch".into())
-        .spawn(move || {
-            let mut active_device_id = device_id;
-            let mut tracker = cb_camera::CaptureDiffTracker::new();
-            tracker.seed(&initial);
-            let mut retries: HashMap<String, u8> = HashMap::new();
-
-            while !sleep_checking_stop(&stop2, std::time::Duration::from_millis(750)) {
-                let items = match cb_camera::list_captures(&active_device_id, None) {
-                    Ok(v) => v,
-                    Err(_) => {
-                        if let Ok(cams) = cb_camera::list_cameras()
-                            && let Some(flir) = cams.into_iter().find(|c| c.is_flir)
-                            && flir.device_id != active_device_id
-                        {
-                            active_device_id = flir.device_id;
-                            continue;
-                        }
-                        if sleep_checking_stop(&stop2, std::time::Duration::from_millis(750)) {
-                            break;
-                        }
-                        continue;
+    let camera = UsbCamera {
+        imports_dir: state.data_dir.join("camera-imports"),
+    };
+    let watched = UsbCamera {
+        imports_dir: camera.imports_dir.clone(),
+    };
+    camera_watch::start(&state.camera_watch, &camera, &device_id, |ticket, mut watch| {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let join = std::thread::Builder::new()
+            .name("cb-camera-watch".into())
+            .spawn(move || {
+                let wait =
+                    || sleep_checking_stop(&stop2, std::time::Duration::from_millis(750));
+                watch.run(&watched, &stop2, wait, &mut |report| match report {
+                    camera_watch::Report::Capture(event) => {
+                        let _ = app_handle.emit("flir-camera-capture", event);
                     }
-                };
-                for item in tracker.update(&items) {
-                    if stop2.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    match download_and_validate_capture(
-                        &active_device_id,
-                        &item.object_id,
-                        &item.file_name,
-                        &imports_dir,
-                        None,
-                    ) {
-                        Ok(imported) => {
-                            retries.remove(&item.object_id);
-                            tracker.mark_handled(&item);
-                            let _ = app_handle.emit(
-                                "flir-camera-capture",
-                                CameraCaptureEvent {
-                                    device_id: active_device_id.clone(),
-                                    object_id: item.object_id,
-                                    file_name: imported.file_name,
-                                    local_path: imported.local_path,
-                                    size_bytes: imported.size_bytes,
-                                    camera_model: imported.camera_model,
-                                },
-                            );
-                        }
-                        Err(_) => {
-                            let tries = retries.entry(item.object_id.clone()).or_insert(0);
-                            *tries += 1;
-                            if *tries >= 3 {
-                                retries.remove(&item.object_id);
-                                tracker.mark_handled(&item);
+                    camera_watch::Report::Error(event) => {
+                        if event.fatal {
+                            let state = app_handle.state::<AppState>();
+                            let handle = lock(&state.camera_watch).finish(ticket);
+                            // Stopped or replaced meanwhile: nothing to tell.
+                            if handle.is_none() {
+                                return;
                             }
                         }
+                        let _ = app_handle.emit("flir-camera-watch-error", event);
                     }
-                }
-            }
+                });
+            })
+            .map_err(err_text)?;
+        Ok(CameraWatchHandle {
+            stop,
+            join: Some(join),
         })
-        .map_err(err_text)?;
-
-    let old = lock(&state.camera_watch).replace(CameraWatchHandle {
-        stop,
-        join: Some(join),
-    });
-    drop(old);
-    Ok(())
+    })
 }
 
 #[tauri::command(async)]
 fn stop_camera_watch(state: State<'_, AppState>) -> Result<(), String> {
-    let old = lock(&state.camera_watch).take();
+    let old = lock(&state.camera_watch).stop();
     drop(old);
     Ok(())
 }
@@ -1640,7 +1684,7 @@ pub fn run() {
                 store: Mutex::new(store),
                 cache: Mutex::new(Caches::default()),
                 watch: Mutex::new(slot::Slot::default()),
-                camera_watch: Mutex::new(None),
+                camera_watch: Mutex::new(slot::Slot::default()),
                 data_dir,
                 themes_dir,
             });
@@ -2073,7 +2117,8 @@ mod result_tests {
             component_class: None,
             notes: None,
         };
-        let changes: [(&str, fn(&mut BoardProfile, cb_core::BoardZone)); 6] = [
+        type Change = fn(&mut BoardProfile, cb_core::BoardZone);
+        let changes: [(&str, Change); 6] = [
             ("thresholds", |p, _| p.thresholds.min_blob_pixels = 9),
             ("board area", |p, _| p.board_roi.w = 0.5),
             ("mask", |p, z| p.exclusion_zones.push(z)),
@@ -2198,6 +2243,99 @@ mod result_tests {
 
         import_board(&db.store, &db.cache, bundle, ImportPolicy::Replace).unwrap();
         assert_eq!(export(&db, &id).unwrap_err(), STALE_RESULT);
+    }
+
+    #[test]
+    fn a_calibrated_captures_scale_reaches_analysis() {
+        let frame = |hot: bool| {
+            let img = image::RgbImage::from_fn(160, 120, |x, y| {
+                let luma = if hot && (70..90).contains(&x) && (50..70).contains(&y) {
+                    255
+                } else {
+                    80 + ((x + y) / 4) as u8
+                };
+                image::Rgb([luma; 3])
+            });
+            encode_rgb_png_bytes(&img).unwrap()
+        };
+        let calibrated = |hot| {
+            let cfg = UvcCalibrationConfig {
+                t_min_c: 20.0,
+                t_max_c: 60.0,
+                mask_flir_c5_hud: false,
+                target_width: W,
+                target_height: H,
+            };
+            build_calibrated_uvc_fff(&[frame(hot)], &cfg).unwrap().fff_bytes
+        };
+        let db = db("scale");
+        let mut p = profile();
+        p.emissivity_override = Some(0.8);
+        save_board(&db.store, &db.cache, &p).unwrap();
+        set_golden(&db.store, &db.cache, "board-1", BoardSide::Front, &calibrated(false)).unwrap();
+        // Read the reference back from disk, as after a restart.
+        lock(&db.cache).purge_profile("board-1");
+
+        let auto = run_inspection(
+            &db.store,
+            &db.cache,
+            InspectionRequest {
+                profile_id: "board-1",
+                side: BoardSide::Front,
+                mode: AlignmentMode::Fixed,
+                source_name: "uut.fff".into(),
+                uut_bytes: calibrated(true),
+                allow_poor_match: false,
+            },
+        )
+        .unwrap();
+        let clipped = |payload: &InspectionPayload| {
+            payload.report.notices.iter().any(|n| {
+                matches!(n, cb_core::AnalysisNotice::ScaleClipped { max_c, .. } if *max_c == 60.0)
+            })
+        };
+        assert!(clipped(&auto), "notices: {:?}", auto.report.notices);
+        assert!(clipped(&manual(&db, &auto.inspection_id).unwrap()));
+
+        let cached = current(&db).unwrap();
+        let scale = CalibratedScale {
+            min_c: 20.0,
+            max_c: 60.0,
+        };
+        assert_eq!(cached.golden_scale, Some(scale));
+        assert_eq!(cached.uut_scale, Some(scale));
+        let ctx = analysis_context(&cached.uut, &cached.profile, cached.golden_scale, None);
+        assert!(!ctx.emissivity_overridden);
+    }
+
+    #[test]
+    fn a_partial_listing_is_marked_as_truncated() {
+        let list = |truncated, incomplete| {
+            CameraCaptureList::from(cb_camera::CaptureListing {
+                items: Vec::new(),
+                truncated,
+                incomplete,
+            })
+            .truncated
+        };
+        assert!(!list(false, false));
+        assert!(list(true, false));
+        assert!(list(false, true));
+    }
+
+    #[test]
+    fn a_listed_file_is_verified_only_when_its_size_is_known() {
+        let folder = Some("DCIM".to_string());
+        assert!(listed_item("o1", "a.jpg", folder.clone(), None, Some(1)).is_none());
+        let item = listed_item("o1", "a.jpg", folder, Some(9), Some(1)).unwrap();
+        assert_eq!(
+            (item.folder_path.as_str(), item.size_bytes, item.modified_epoch_ms),
+            ("DCIM", 9, Some(1))
+        );
+        assert_eq!(
+            err_text(cb_camera::CameraError::ListChanged),
+            "the camera's file list changed, refresh"
+        );
     }
 
     #[test]
