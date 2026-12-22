@@ -411,3 +411,79 @@ describe("board import", () => {
     expect(m.previewProfileBundle).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("restart for an update", () => {
+  /** What the next version gets: the backend stores it as JSON. */
+  const restart = async () => {
+    const before = JSON.parse(JSON.stringify(await store.suspend()));
+    m.runInspectionFromPath.mockClear();
+    m.uploadGoldenFromPath.mockClear();
+    m.startWatchFolder.mockClear();
+    await setup(boards);
+    store.resume(before);
+    await flush();
+    return before;
+  };
+
+  beforeEach(async () => {
+    m.startWatchFolder.mockResolvedValue({ captures_here: 1, other_images_here: 0, subfolders_with_captures: [] });
+    m.stopWatchFolder.mockResolvedValue(undefined);
+    await setup([board("a"), board("b")]);
+  });
+
+  it("waits for captures still being inspected, also those that arrive meanwhile", async () => {
+    const d = deferred<InspectionPayload>();
+    m.runInspectionFromPath.mockReturnValueOnce(d.promise);
+    store.inspectPath("one.jpg");
+    let done = false;
+    const suspended = store.suspend().then((r) => ((done = true), r));
+    await flush();
+    store.inspectPath("two.jpg");
+    expect(done).toBe(false);
+    d.resolve(payload("a"));
+    expect((await suspended).captures).toMatchObject([{ side: "front", path: "two.jpg" }]);
+    expect(store.state.pending).toEqual({});
+  });
+
+  it("reopens the board, side, mode, results and watched folder", async () => {
+    store.selectBoard("b");
+    store.inspectPath("front.jpg", { allowPoorMatch: true });
+    await flush();
+    store.setSide("back");
+    store.setMode("fixed");
+    store.inspectPath("back.jpg");
+    await flush();
+    await store.startWatch("C:\\in");
+    await restart();
+    expect(store.state).toMatchObject({ boardId: "b", side: "back", mode: "fixed", watchDir: "C:\\in" });
+    expect(m.runInspectionFromPath.mock.calls).toEqual([
+      ["b", "front", "handheld", "front.jpg", true],
+      ["b", "back", "fixed", "back.jpg", false],
+    ]);
+    expect(Object.keys(store.state.results)).toEqual(["b|front", "b|back"]);
+    expect(m.startWatchFolder).toHaveBeenCalledWith("C:\\in");
+  });
+
+  it("keeps failed captures for a retry", async () => {
+    m.runInspectionFromPath.mockRejectedValueOnce(new Error("no match"));
+    store.inspectPath("bad.jpg");
+    await flush();
+    await restart();
+    expect(store.state.failures[key]).toMatchObject([{ path: "bad.jpg", message: "no match" }]);
+  });
+
+  it("never turns a reopened capture into a reference", async () => {
+    store.inspectPath("one.jpg");
+    await flush();
+    boards = [board("a", {}, false)];
+    await restart();
+    expect(m.uploadGoldenFromPath).not.toHaveBeenCalled();
+    expect(m.runInspectionFromPath).not.toHaveBeenCalled();
+  });
+
+  it("ignores what it cannot use", async () => {
+    for (const odd of [null, "x", {}, { boardId: "gone", captures: [{ side: "front", path: "x.jpg" }] }]) store.resume(odd);
+    await flush();
+    expect(store.state).toMatchObject({ boardId: "a", results: {}, failures: {} });
+  });
+});

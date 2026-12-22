@@ -124,3 +124,30 @@ fn store_crud_golden_inspection_and_bundle_roundtrip() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// A copy of `cb_analyzer.db` alone would miss what is still in the write-ahead log.
+#[test]
+fn backup_holds_every_board_capture_and_recent_change() {
+    let root = std::env::temp_dir().join(format!("cb_store_backup_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let store = Store::open(root.join("data")).expect("open store");
+    let prof = BoardProfile { id: "b1".into(), name: "Плата 1".into(), ..Default::default() };
+    store.upsert_profile(&prof).expect("upsert");
+    let bytes = std::fs::read(raw_path("FLIR0024.jpg")).unwrap();
+    store.set_golden_rjpeg("b1", BoardSide::Front, &bytes).expect("reference");
+    assert!(std::fs::metadata(root.join("data/cb_analyzer.db-wal")).unwrap().len() > 0);
+
+    let copy = root.join("copy 'quoted'");
+    store.backup_to(&copy).expect("backup");
+    // What happens to the original afterwards does not reach the copy.
+    store.delete_profile("b1").expect("delete");
+    assert_eq!(store.counts().unwrap(), (0, 0));
+
+    let restored = Store::open(&copy).expect("open the copy");
+    assert_eq!(restored.counts().unwrap(), (1, 0));
+    assert_eq!(restored.get_profile("b1").unwrap().profile.name, "Плата 1");
+    restored.load_golden_frame("b1", BoardSide::Front).expect("reference in the copy");
+    assert!(store.backup_to(&copy).is_err(), "an existing backup is never overwritten");
+    drop((store, restored));
+    let _ = std::fs::remove_dir_all(&root);
+}

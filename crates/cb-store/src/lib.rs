@@ -139,6 +139,34 @@ impl Store {
         &self.blobs_dir
     }
 
+    /// How many boards and inspections are stored, whether or not they can be read.
+    pub fn counts(&self) -> Result<(i64, i64), StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM profiles), (SELECT COUNT(*) FROM inspections)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    /// Writes a complete copy of the database and its capture files into `dir`, which must not
+    /// hold one yet. The database is copied through SQLite: recent changes are often only in the
+    /// write-ahead log, so copying the file alone would lose them.
+    pub fn backup_to(&self, dir: &Path) -> Result<(), StoreError> {
+        std::fs::create_dir_all(dir)?;
+        let db = dir.join("cb_analyzer.db");
+        let target = db
+            .to_str()
+            .ok_or_else(|| StoreError::Validation("the backup folder's name cannot be used".into()))?;
+        self.conn.execute("VACUUM INTO ?1", params![target])?;
+        // Capture files are only ever replaced as a whole, so a hard link is a true copy.
+        copy_tree(&self.blobs_dir, &dir.join("blobs"), true)?;
+        // Best effort: leaves everything in the main file for whoever opens it next.
+        let _ = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        Ok(())
+    }
+
     /// Validates a stored blob filename and returns its path under `blobs_dir`.
     pub fn blob_path(&self, blob_name: &str) -> Result<PathBuf, StoreError> {
         if blob_name.is_empty()
@@ -636,6 +664,29 @@ impl Store {
             let _ = std::fs::remove_file(p);
         }
     }
+}
+
+/// Copies the files under `src`. With `link` they are hard-linked where the disk allows it, which
+/// takes no space. Unfinished files (`.tmp`) and files that vanish meanwhile are left out.
+pub fn copy_tree(src: &Path, dst: &Path, link: bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let (from, to) = (entry.path(), dst.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&from, &to, link)?;
+        } else if kind.is_file() && from.extension().is_none_or(|e| e != "tmp") {
+            if link && std::fs::hard_link(&from, &to).is_ok() {
+                continue;
+            }
+            match std::fs::copy(&from, &to) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A bundle that has passed every check.

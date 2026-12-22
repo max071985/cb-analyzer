@@ -2,6 +2,7 @@
 
 mod camera_watch;
 mod export;
+mod install;
 mod slot;
 pub mod themes;
 pub mod updater;
@@ -177,6 +178,7 @@ struct AppState {
     camera_watch: Mutex<slot::Slot<CameraWatchHandle>>,
     data_dir: PathBuf,
     themes_dir: PathBuf,
+    updates: install::Updates,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1428,21 +1430,128 @@ fn app_version(app: AppHandle) -> String {
 #[tauri::command]
 async fn check_for_updates(app: AppHandle) -> Result<updater::UpdateCheckResult, String> {
     let ver = app.package_info().version.to_string();
-    updater::check_latest_release_for(&ver, runs_portable()).await
+    updater::check_latest_release_for(&ver, install_kind()).await
 }
 
 /// Published versions up to this one, so a bad update can be undone.
 #[tauri::command]
 async fn list_releases(app: AppHandle) -> Result<Vec<updater::ReleaseEntry>, String> {
     let ver = app.package_info().version.to_string();
-    updater::list_releases(&ver, runs_portable()).await
+    updater::list_releases(&ver, install_kind()).await
 }
 
-fn runs_portable() -> bool {
+fn install_kind() -> updater::InstallKind {
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(is_portable))
-        .unwrap_or(false)
+        .and_then(|exe| exe.parent().map(install::install_kind))
+        .unwrap_or(updater::InstallKind::Unknown)
+}
+
+/// This copy of the app, as an update sees it.
+fn update_target(app: &AppHandle, state: &AppState) -> Result<install::Target, String> {
+    Ok(install::Target {
+        kind: install_kind(),
+        exe: std::env::current_exe().map_err(err_text)?,
+        data_dir: state.data_dir.clone(),
+        version: app.package_info().version.to_string(),
+    })
+}
+
+/// Clears the busy flag when a command ends, however it ends.
+struct Busy<'a>(&'a AtomicBool);
+
+impl<'a> Busy<'a> {
+    fn start(flag: &'a AtomicBool) -> Result<Self, String> {
+        if flag.swap(true, Ordering::SeqCst) {
+            return Err("An update is already in progress.".into());
+        }
+        Ok(Self(flag))
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct UpdateProgress {
+    received: u64,
+    total: u64,
+}
+
+/// Downloads and checks `version`. Nothing is replaced until `apply_update`.
+#[tauri::command]
+async fn download_update(
+    version: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let updates = &state.updates;
+    let _busy = Busy::start(&updates.busy)?;
+    updates.cancel.store(false, Ordering::SeqCst);
+    *lock(&updates.ready) = None;
+    let target = update_target(&app, &state)?;
+    let package = updater::find_package(&target.version, &version, target.kind).await?;
+    let extension = match target.kind {
+        updater::InstallKind::Portable => "zip",
+        updater::InstallKind::Msi => "msi",
+        _ => "exe",
+    };
+    let file = install::prepare(&target)?.join(format!("package.{extension}"));
+    let mut shown = None;
+    updater::download_package(&package, &file, &target.version, |received| {
+        let percent = received * 100 / package.size;
+        if shown != Some(percent) {
+            shown = Some(percent);
+            let progress = UpdateProgress { received, total: package.size };
+            let _ = app.emit("update-progress", progress);
+        }
+        !updates.cancel.load(Ordering::SeqCst)
+    })
+    .await?;
+    *lock(&updates.ready) = Some(install::Ready {
+        version: package.version,
+        package: file,
+        sha256: package.sha256,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_update(state: State<'_, AppState>) {
+    state.updates.cancel.store(true, Ordering::SeqCst);
+}
+
+/// Backs up the data, then closes the app so that the downloaded version can take its place and
+/// start. `resume` comes back from `take_update_report` after that.
+#[tauri::command(async)]
+fn apply_update(
+    resume: serde_json::Value,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let busy = Busy::start(&state.updates.busy)?;
+    let ready = lock(&state.updates.ready).take().ok_or("Nothing has been downloaded yet.")?;
+    install::hand_over(&state.store, &update_target(&app, &state)?, &ready, resume)?;
+    // Stays busy: the app is closing.
+    std::mem::forget(busy);
+    app.exit(0);
+    Ok(())
+}
+
+/// How the last update went; `None` if there was none or it has been told already.
+#[tauri::command(async)]
+fn take_update_report(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<install::UpdateReport>, String> {
+    if !install::started_after_update() {
+        return Ok(None);
+    }
+    let counts = lock(&state.store).counts().ok();
+    Ok(install::take_report(&update_target(&app, &state)?, counts))
 }
 
 #[tauri::command]
@@ -1683,6 +1792,9 @@ fn show_startup_error(text: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if install::ran_as_helper() {
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -1705,6 +1817,7 @@ pub fn run() {
                 camera_watch: Mutex::new(slot::Slot::default()),
                 data_dir,
                 themes_dir,
+                updates: install::Updates::default(),
             });
             Ok(())
         })
@@ -1742,6 +1855,10 @@ pub fn run() {
             check_for_updates,
             list_releases,
             open_release_url,
+            download_update,
+            cancel_update,
+            apply_update,
+            take_update_report,
             save_snapshot_b64,
         ])
         .run(tauri::generate_context!())

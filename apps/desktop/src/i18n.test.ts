@@ -61,6 +61,21 @@ describe("texts from the Rust side in Russian", () => {
     expect(formatReason(line, "ru")).toMatch(/^[А-ЯЁ][^A-Za-z]*(FLIR)?[^A-Za-z]*$/);
   });
 
+  it.each([
+    "The download was interrupted. Check your internet connection and try again.",
+    "The download is damaged. Try again.",
+    "The program files were not replaced.",
+    "The installation was cancelled.",
+    "An update is already in progress.",
+    "The setup program failed (code 2).",
+    "Your data could not be backed up, so nothing was changed: 5",
+    "The program folder cannot be changed: 5",
+    "The program files could not be replaced: 5",
+    "The update could not be started: 5",
+  ])("translates the update problem %s", (line) => {
+    expect(formatReason(line, "ru").replace(/GitHub|code/g, "")).toMatch(/^[А-ЯЁ][^A-Za-z]*$/);
+  });
+
   it("keeps the system's own details", () => {
     expect(formatReason("Tried 3 times: USB error", "ru")).toBe("Три попытки не удались: USB error");
     expect(formatReason("The files on the camera cannot be read (access denied).", "ru")).toBe("Файлы на камере не читаются (access denied).");

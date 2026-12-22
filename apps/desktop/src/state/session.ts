@@ -75,6 +75,19 @@ export const hasReference = (rec: ProfileRecord | null | undefined, side: BoardS
 
 const BOARD_KEY = "cb-analyzer-board";
 
+/** What to reopen after a restart. Written by one version of the app and read by another. */
+export interface Resume {
+  boardId: string | null;
+  side: BoardSide;
+  mode: AlignmentMode;
+  live: boolean;
+  watchDir: string | null;
+  warm: SessionState["warm"];
+  failures: Record<string, FailedCapture[]>;
+  /** The results of the current board. */
+  captures: { side: BoardSide; path: string; mode: AlignmentMode; allowPoorMatch: boolean }[];
+}
+
 export interface SessionState {
   loaded: boolean;
   boards: ProfileRecord[];
@@ -839,6 +852,58 @@ export class SessionStore {
     clearTimeout(this.warmTimer);
     this.set({ warm: null });
     this.toast({ message: this.env.s.warmDone, tone: "ok" });
+  };
+
+  // ---- restart for an update -------------------------------------------------------------
+  /** Stops watching the folder, waits for the captures being inspected and says what is open. */
+  suspend = async (): Promise<Resume> => {
+    const { watchDir } = this.state;
+    if (watchDir) await this.stopWatch();
+    let seen: Promise<void>;
+    do {
+      seen = this.chain;
+      await seen;
+    } while (seen !== this.chain);
+    // A failed capture on screen can be retried from the list later.
+    for (const [key, error] of Object.entries(this.state.errors)) this.addFailure(key, error);
+    const { boardId, side, mode, live, warm, failures, results, origins, stale } = this.state;
+    const captures = (["front", "back"] as const).flatMap((of) => {
+      const key = resultKey(boardId ?? "", of);
+      const origin = origins[key];
+      // Corners marked by hand cannot be repeated; that result is in the history.
+      if (!results[key] || !origin || stale[key] || results[key].report.alignment.method === "manual") return [];
+      return [{ side: of, path: origin.path, mode: origin.mode, allowPoorMatch: origin.allowPoorMatch }];
+    });
+    return { boardId, side, mode, live, watchDir, warm, failures, captures };
+  };
+
+  /** Reopens what `suspend` returned. Results are made again from their captures, so everything
+   *  that can be done with a result still can. */
+  resume = (before: unknown) => {
+    if (!before || typeof before !== "object") return;
+    const r = before as Partial<Resume>;
+    const known = (key: string) => this.state.boards.some((b) => key.startsWith(`${b.profile.id}|`));
+    const failures = Object.entries(r.failures ?? {}).filter(([key]) => known(key));
+    this.set({
+      failures: Object.fromEntries(failures.map(([key, list]) => [key, list.map((f) => ({ ...f, id: this.nextFailure++ }))])),
+    });
+    const rec = this.state.boards.find((b) => b.profile.id === r.boardId);
+    if (rec) {
+      this.selectBoard(rec.profile.id);
+      for (const c of r.captures ?? []) {
+        // Without a reference the capture would become one.
+        if (!hasReference(rec, c.side)) continue;
+        this.set({ side: c.side });
+        this.inspectPath(c.path, { mode: c.mode, allowPoorMatch: c.allowPoorMatch });
+      }
+      this.set({ side: r.side ?? "front", mode: r.mode ?? rec.profile.alignment_mode });
+      if (r.live) this.setLive(true);
+    }
+    if (r.watchDir) void this.startWatch(r.watchDir);
+    if (r.warm) {
+      this.set({ warm: r.warm });
+      this.warmTimer = setTimeout(this.checkWarm, Math.max(0, r.warm.deadline - Date.now()) + 50);
+    }
   };
 
   // ---- drag and drop ---------------------------------------------------------------------

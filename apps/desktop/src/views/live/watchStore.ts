@@ -109,6 +109,13 @@ export class CameraWatchStore {
     this.reconcile();
   };
 
+  /** The camera watched although no view shows it, to go on with after a restart. */
+  keptDevice = () => (this.kept ? this.actual : null);
+  resume = (deviceId: string) => {
+    this.lastDevice = deviceId;
+    this.setEnabled(true);
+  };
+
   private publish(patch: Partial<WatchState> = {}) {
     const status = this.actual !== null ? "watching" : this.starting !== null ? "starting" : "off";
     const next = { ...this.state, ...patch, status } as WatchState;

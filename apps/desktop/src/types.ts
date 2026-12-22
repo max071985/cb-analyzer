@@ -224,7 +224,28 @@ export interface ReleaseEntry {
   release_url: string;
   download_url: string | null;
   asset_name: string | null;
+  /** The app can replace itself with this version. */
+  installable: boolean;
   published_at: string | null;
+}
+
+export interface UpdateProgress {
+  received: number;
+  total: number;
+}
+
+/** How the last update went, told once at the next start. */
+export interface UpdateReport {
+  version: string;
+  from_version: string;
+  installed: boolean;
+  error: string | null;
+  /** Fewer boards or inspections than before the update. */
+  data_missing: boolean;
+  /** The folder with the copy of the data made before the update. */
+  backup: string;
+  /** What was given to `applyUpdate`. */
+  resume: unknown;
 }
 
 export interface UpdateCheckResult {
@@ -235,6 +256,8 @@ export interface UpdateCheckResult {
   release_url: string | null;
   download_url: string | null;
   asset_name: string | null;
+  /** The app can replace itself with this version. */
+  installable: boolean;
   published_at: string | null;
   notes: string | null;
 }

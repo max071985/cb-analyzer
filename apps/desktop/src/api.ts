@@ -19,6 +19,7 @@ import type {
   ReleaseEntry,
   ThroughBoardMatch,
   UpdateCheckResult,
+  UpdateReport,
   WatchFolderSummary,
 } from "./types";
 import type { ThemeDef, ThemeList } from "./theme/types";
@@ -112,6 +113,11 @@ export const api = {
   checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
   listReleases: () => invoke<ReleaseEntry[]>("list_releases"),
   openReleaseUrl: (url: string) => invoke<void>("open_release_url", { url }),
+  downloadUpdate: (version: string) => invoke<void>("download_update", { version }),
+  cancelUpdate: () => invoke<void>("cancel_update"),
+  /** Closes the app if it succeeds; `resume` comes back from `takeUpdateReport` after the restart. */
+  applyUpdate: (resume: unknown) => invoke<void>("apply_update", { resume }),
+  takeUpdateReport: () => invoke<UpdateReport | null>("take_update_report"),
   saveSnapshotB64: (dataUrlB64: string, outPath: string) =>
     invoke<string>("save_snapshot_b64", { dataUrlB64, outPath }),
   listFlirCameras: () => invoke<CameraDeviceInfo[]>("list_flir_cameras"),
