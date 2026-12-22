@@ -272,7 +272,8 @@ pub fn escape_html(s: &str) -> String {
     out
 }
 
-fn notice_text(notice: &AnalysisNotice) -> String {
+/// A notice in plain words, as the report shows it.
+pub fn notice_text(notice: &AnalysisNotice) -> String {
     match notice {
         AnalysisNotice::ReferenceGap { pct } => format!(
             "{pct:.0}% of the board area has no temperature in the reference and was not checked."
@@ -305,22 +306,29 @@ fn is_fully_clear(report: &AnalysisReport) -> bool {
             .all(|n| *n == AnalysisNotice::BoardNotVerified)
 }
 
+/// The verdict in plain words, as the report shows it. "No suspects found" on its own is kept for a
+/// board that was fully checked with temperatures that can be trusted.
+pub fn verdict_headline(report: &AnalysisReport) -> String {
+    let count = report.anomalies.len();
+    match report.effective_verdict() {
+        Verdict::NotChecked => {
+            "Not checked. Too little of the board could be compared, so this is not a pass.".into()
+        }
+        Verdict::Weak => "Alignment is weak. This is not a pass.".into(),
+        Verdict::Suspects => format!("{count} suspect{}", if count == 1 { "" } else { "s" }),
+        Verdict::Clear if is_fully_clear(report) => "No suspects found".into(),
+        Verdict::Clear => "No suspects found in the checked area".into(),
+    }
+}
+
 /// The headline, and the alignment warning with its guidance.
 fn verdict_banners(report: &AnalysisReport) -> String {
-    let count = report.anomalies.len();
-    let (class, headline) = match report.effective_verdict() {
-        Verdict::NotChecked => (
-            "bad",
-            "Not checked. Too little of the board could be compared, so this is not a pass.".into(),
-        ),
-        Verdict::Weak => ("warn", "Alignment is weak. This is not a pass.".into()),
-        Verdict::Suspects => (
-            "bad",
-            format!("{count} suspect{}", if count == 1 { "" } else { "s" }),
-        ),
-        Verdict::Clear if is_fully_clear(report) => ("good", "No suspects found".into()),
-        Verdict::Clear => ("warn", "No suspects found in the checked area".into()),
+    let class = match report.effective_verdict() {
+        Verdict::NotChecked | Verdict::Suspects => "bad",
+        Verdict::Clear if is_fully_clear(report) => "good",
+        Verdict::Weak | Verdict::Clear => "warn",
     };
+    let headline = verdict_headline(report);
     let mut out = format!("<div class=\"verdict {class}\">{headline}</div>");
     if !report.alignment.passed {
         let guidance: String = report

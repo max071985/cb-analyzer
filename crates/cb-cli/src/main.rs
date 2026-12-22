@@ -2,10 +2,11 @@
 
 use cb_core::flir::{decode_flir_rjpeg_bytes, read_capture_file};
 use cb_core::{
-    AlignmentMode, AlignmentResult, AnalysisContext, AnalysisNotice, AnalysisReport, BoardProfile,
+    AlignmentMode, AlignmentResult, AnalysisContext, AnalysisReport, BoardProfile,
     BoardSide, CalibratedScale, CaptureSource, FlirRjpegSource, ThermalFrame, Verdict,
     align_to_golden, analyze_aligned_board_with, correlate_front_back, effective_mode, escape_html,
-    is_calibrated_video, read_calibrated_scale, render_thermal_png, write_comparison_report_html,
+    is_calibrated_video, notice_text, read_calibrated_scale, render_thermal_png, verdict_headline,
+    write_comparison_report_html,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
@@ -242,49 +243,6 @@ fn remove_old_report(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
-}
-
-// Same wording as the HTML report.
-fn notice_text(notice: &AnalysisNotice) -> String {
-    match notice {
-        AnalysisNotice::ReferenceGap { pct } => format!(
-            "{pct:.0}% of the board area has no temperature in the reference and was not checked."
-        ),
-        AnalysisNotice::EmissivityMismatch { golden, uut } => format!(
-            "The reference and the capture use different emissivity settings ({golden:.2} and {uut:.2}), so their temperatures are not directly comparable."
-        ),
-        AnalysisNotice::ReflectedTempMismatch { golden_c, uut_c } => format!(
-            "The reference and the capture use different reflected temperatures ({golden_c:.1}°C and {uut_c:.1}°C), so their temperatures are not directly comparable."
-        ),
-        AnalysisNotice::ScaleClipped { max_c, pixels } => format!(
-            "{pixels} pixels read at the top of the temperature scale ({max_c:.1}°C). Their true temperature is unknown and may be much higher."
-        ),
-        AnalysisNotice::BoardNotVerified => {
-            "Aligned by temperature only: the board and the side were not verified.".into()
-        }
-    }
-}
-
-fn verdict_headline(report: &AnalysisReport) -> String {
-    let count = report.anomalies.len();
-    let stats = &report.stats;
-    let gap = stats.reference_gap_pixels;
-    // "No suspects found" alone only when it covers the whole board with trustworthy temperatures.
-    let fully_checked = stats.roi_coverage_warning.is_none()
-        && (gap == 0 || gap * 100 < gap + stats.total_roi_pixels)
-        && report
-            .notices
-            .iter()
-            .all(|n| *n == AnalysisNotice::BoardNotVerified);
-    match report.effective_verdict() {
-        Verdict::NotChecked => {
-            "Not checked. Too little of the board could be compared, so this is not a pass.".into()
-        }
-        Verdict::Weak => "Alignment is weak. This is not a pass.".into(),
-        Verdict::Suspects => format!("{count} suspect{}", if count == 1 { "" } else { "s" }),
-        Verdict::Clear if fully_checked => "No suspects found".into(),
-        Verdict::Clear => "No suspects found in the checked area".into(),
-    }
 }
 
 fn print_verdict(report: &AnalysisReport) {

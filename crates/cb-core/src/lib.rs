@@ -24,9 +24,10 @@ pub use error::CoreError;
 pub use flir::{CameraCalibration, CaptureSource, FlirRjpegSource, PipInfo, ThermalFrame};
 pub use profile::{AlignmentMode, AnomalyThresholds, BoardProfile, BoardSide, BoardZone, RectNorm};
 pub use render::{
-    encode_rgb_png_bytes, encode_rgba_png_bytes, escape_html, recommended_render_scale,
-    render_delta_image, render_edge_wireframe_rgba, render_heat_blend_rgb, render_overlay_rgb,
-    render_thermal_image, render_thermal_png, write_comparison_report_html,
+    encode_rgb_png_bytes, encode_rgba_png_bytes, escape_html, notice_text,
+    recommended_render_scale, render_delta_image, render_delta_map_image,
+    render_edge_wireframe_rgba, render_heat_blend_rgb, render_overlay_rgb, render_thermal_image,
+    render_thermal_png, verdict_headline, write_comparison_report_html,
 };
 pub use uvc::{
     CalibratedScale, UVC_CALIBRATED_CAMERA_MODEL, UvcCalibrationConfig, UvcCaptureOutput,
