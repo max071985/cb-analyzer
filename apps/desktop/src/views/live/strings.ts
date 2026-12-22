@@ -167,6 +167,8 @@ export const strings = defineStrings({
     selectedFile: (file: string) => `Selected: ${file}`,
     selectedMissing: (name: string) => `${name} is no longer on the camera.`,
     pickedGone: (name: string) => `${name} is no longer on the camera, so nothing was imported. Pick another file.`,
+    pickedUnlisted: (name: string) =>
+      `${name} is not among the files that could be read from the camera, so nothing was imported.`,
     listChanged: "The files on the camera changed. The list was refreshed: check it and import again.",
     listFailed: (why: string) => `Could not read the files on the camera. ${why}`,
     listTruncated: "The camera holds more files than could be listed, so older files may be missing here.",
@@ -344,6 +346,8 @@ export const strings = defineStrings({
     selectedFile: (file: string) => `Выбран: ${file}`,
     selectedMissing: (name: string) => `Файла ${name} на камере больше нет.`,
     pickedGone: (name: string) => `Файла ${name} на камере больше нет, поэтому ничего не импортировано. Выберите другой файл.`,
+    pickedUnlisted: (name: string) =>
+      `Файла ${name} нет среди тех, что удалось прочитать с камеры, поэтому ничего не импортировано.`,
     listChanged: "Файлы на камере изменились. Список обновлён: проверьте его и импортируйте снова.",
     listFailed: (why: string) => `Не удалось прочитать файлы на камере. ${why}`,
     listTruncated: "На камере больше файлов, чем удалось прочитать, поэтому старых файлов здесь может не быть.",

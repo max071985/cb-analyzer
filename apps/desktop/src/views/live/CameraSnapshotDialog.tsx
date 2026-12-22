@@ -175,10 +175,12 @@ export function CameraSnapshotDialog({
                       onChange={(e) => flir.select(e.target.value)}
                       disabled={flir.captures.length === 0}
                     >
-                      {flir.captures.length === 0 && !flir.pickedMissing && <option value="">{s.noCameraCaptures}</option>}
-                      {flir.pickedMissing && flir.selectedCapture && (
+                      {flir.captures.length === 0 && !flir.pickedOutside && <option value="">{s.noCameraCaptures}</option>}
+                      {flir.pickedOutside && flir.selectedCapture && (
                         <option value={flir.selectedCapture.object_id}>
-                          {s.selectedMissing(flir.selectedCapture.file_name)}
+                          {flir.pickedMissing
+                            ? s.selectedMissing(flir.selectedCapture.file_name)
+                            : flir.selectedCapture.file_name}
                         </option>
                       )}
                       {flir.captures.map((c) => (

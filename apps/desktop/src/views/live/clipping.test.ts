@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { captureClipping, CLIP_SPOT_PX } from "./clipping";
+import { captureClipping, CLIP_SPOT_PX, scalePixels } from "./clipping";
 import { clipFinding, measureFrame } from "./usePreflight";
 
 const W = 160;
@@ -55,6 +55,16 @@ describe("clipping after a capture", () => {
     ]);
     expect(captureClipping(pct(CLIP_SPOT_PX - 1), pct(1), pixels, 2)).toEqual([]);
   });
+  it("counts in the pixels the percentage was taken of", () => {
+    const masked = scalePixels(W, H, true);
+    expect(masked).toBeLessThan(scalePixels(W, H, false));
+    const of = (n: number) => Math.fround(Math.fround(n / masked) * 100);
+    expect(captureClipping(of(8), 0, masked, 2)).toEqual([]);
+    expect(captureClipping(of(9), 0, masked, 2)).toHaveLength(1);
+    // f32 arithmetic in the backend lands just under 9 for some sizes
+    expect(captureClipping((8.9999 / masked) * 100, 0, masked, 2)).toHaveLength(1);
+  });
+
   it("reports both ends, and a large share as such", () => {
     expect(captureClipping(pct(20), 5, pixels, 2)).toMatchObject([
       { end: "high", small: true },

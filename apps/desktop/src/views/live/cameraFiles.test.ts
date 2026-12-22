@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api";
 import type { CameraCaptureItem, CameraDeviceInfo } from "../../types";
-import { CaptureLister, chooseCapture, importFresh, isListChanged, pickDevice } from "./cameraFiles";
+import { CaptureLister, chooseCapture, importFresh, isListChanged, isPickedGone, pickDevice } from "./cameraFiles";
 
 vi.mock("../../api", () => ({
   api: { listFlirCameraCaptures: vi.fn(), importFlirCameraCapture: vi.fn() },
@@ -54,6 +54,36 @@ describe("importing from the camera", () => {
     const out = await importFresh(api, "d", item("old"), () => {});
     expect(out).toEqual({ kind: "gone", name: "old.jpg" });
     expect(imp).not.toHaveBeenCalled();
+  });
+
+  /** A camera that returns only as many files as asked for. */
+  const camera = (files: CameraCaptureItem[], truncated = false) =>
+    list.mockImplementation(async (_d, limit) => ({ items: files.slice(0, limit ?? files.length), truncated }));
+  const many = Array.from({ length: 30 }, (_, i) => item(`f${i}`));
+
+  it("finds a picked file that newer ones pushed past the usual limit", async () => {
+    camera(many);
+    const out = await importFresh(api, "d", item("f27"), () => {});
+    expect(out).toMatchObject({ kind: "imported" });
+    expect(imp.mock.calls[0].slice(0, 3)).toEqual(["d", "f27", "f27.jpg"]);
+  });
+
+  it("does not call a file gone when the camera could not be read in full", async () => {
+    camera(many, true);
+    expect(await importFresh(api, "d", item("x"), () => {})).toEqual({ kind: "unlisted", name: "x.jpg" });
+  });
+
+  it("shows a picked file as gone only when the listing can tell", () => {
+    const full = (items: CameraCaptureItem[], truncated = false, error: string | null = null) => ({
+      deviceId: "d",
+      items,
+      truncated,
+      error,
+    });
+    expect(isPickedGone(full([item("a")]), item("b"))).toBe(true);
+    expect(isPickedGone(full([], false, "busy"), item("b"))).toBe(false);
+    expect(isPickedGone(full([item("a")], true), item("b"))).toBe(false);
+    expect(isPickedGone(full(many.slice(0, 24)), item("f27"))).toBe(false);
   });
 
   it("recognises the backend's changed-list refusal", () => {

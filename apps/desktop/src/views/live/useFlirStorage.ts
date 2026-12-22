@@ -5,7 +5,7 @@ import { cameraWatch, useCameraWatch, type CaptureTarget } from "../../state/cam
 import type { CameraCaptureItem, CameraDeviceInfo } from "../../types";
 import { useToast } from "../../ui";
 import { useStrings } from "../../useStrings";
-import { CaptureLister, chooseCapture, formatTaken, importFresh, isListChanged, pickDevice, type Listing } from "./cameraFiles";
+import { CaptureLister, formatTaken, importFresh, isListChanged, isPickedGone, pickDevice, type Listing } from "./cameraFiles";
 import { strings } from "./strings";
 import type { WatchHandle } from "./watchStore";
 
@@ -160,6 +160,8 @@ export function useFlirStorage({ autoImportDefault = true, getTarget, onImported
         if (out.kind === "gone") {
           if (mounted.current) setPicked(null);
           toast.show({ tone: "error", message: sRef.current.pickedGone(out.name) });
+        } else if (out.kind === "unlisted") {
+          toast.show({ tone: "error", message: sRef.current.pickedUnlisted(out.name) });
         } else if (out.kind === "empty") {
           toast.show({ tone: "error", message: sRef.current.noCameraCaptures });
         } else if (save) {
@@ -213,9 +215,11 @@ export function useFlirStorage({ autoImportDefault = true, getTarget, onImported
     truncated: shown?.truncated ?? false,
     listError: shown?.error ?? null,
     selectedCapture,
-    /** True when the user chose the file; `pickedMissing` when a newer listing no longer has it. */
+    /** True when the user chose the file; `pickedMissing` when a newer listing shows it is gone. */
     isPicked: !!picked,
-    pickedMissing: !!picked && !!shown && !chooseCapture(captures, picked),
+    pickedMissing: isPickedGone(shown, picked),
+    /** The picked file is not in the list shown, so the list needs its own entry for it. */
+    pickedOutside: !!picked && !captures.some((c) => c.object_id === picked.object_id),
     select,
     /** Nothing is auto-imported from a device that is not a FLIR camera. */
     autoImport: watch.enabled && autoImportDefault && !!activeCamera?.is_flir,

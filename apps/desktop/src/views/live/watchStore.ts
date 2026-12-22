@@ -155,8 +155,10 @@ export class CameraWatchStore {
         const flir = cameras.find((c) => c.is_flir && c.device_id === id) ?? cameras.find((c) => c.is_flir);
         if (flir) this.starting = id = flir.device_id;
       }
+      // Remembered before the attempt, so that retrying a failed one knows what to start.
+      this.lastDevice = id;
       await this.deps.start(id);
-      this.actual = this.lastDevice = id;
+      this.actual = id;
       this.starting = null;
       this.publish();
     } catch (e) {

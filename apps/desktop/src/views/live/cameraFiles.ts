@@ -25,6 +25,17 @@ export function chooseCapture(items: CameraCaptureItem[], picked: CameraCaptureI
   );
 }
 
+/**
+ * Whether a listing shows that the picked file is gone. A failed listing, or one that may have
+ * been cut off, shows nothing of the kind.
+ */
+export function isPickedGone(listing: Listing | null, picked: CameraCaptureItem | null): boolean {
+  if (!listing || !picked || listing.error !== null || listing.truncated || listing.items.length === LIST_LIMIT) {
+    return false;
+  }
+  return !chooseCapture(listing.items, picked);
+}
+
 /** The backend's refusal when the file no longer is what was listed. */
 export const isListChanged = (message: string) => /camera's file list changed/i.test(message);
 
@@ -71,6 +82,8 @@ export type FreshImport =
   | { kind: "imported"; item: CameraCaptureItem; res: ImportedCameraCapture }
   /** The picked file is no longer on the camera. */
   | { kind: "gone"; name: string }
+  /** The camera holds more than could be listed, and the picked file was not in the part read. */
+  | { kind: "unlisted"; name: string }
   | { kind: "empty" };
 
 /**
@@ -84,10 +97,14 @@ export async function importFresh(
   onListed: (listing: Listing) => void,
   saveTo?: (item: CameraCaptureItem) => Promise<string | null>,
 ): Promise<FreshImport | null> {
-  const { items, truncated } = await client.listFlirCameraCaptures(deviceId, LIST_LIMIT);
+  // A picked file may have been pushed past the usual limit by newer ones: look at everything.
+  const { items, truncated } = await client.listFlirCameraCaptures(deviceId, picked ? undefined : LIST_LIMIT);
   onListed({ deviceId, items, truncated, error: null });
   const item = chooseCapture(items, picked);
-  if (!item) return picked ? { kind: "gone", name: picked.file_name } : { kind: "empty" };
+  if (!item) {
+    if (!picked) return { kind: "empty" };
+    return { kind: truncated ? "unlisted" : "gone", name: picked.file_name };
+  }
   let path: string | undefined;
   if (saveTo) {
     const chosen = await saveTo(item);

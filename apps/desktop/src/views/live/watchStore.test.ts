@@ -172,6 +172,22 @@ describe("camera watch owner", () => {
     expect(t.store.getState()).toEqual({ enabled: true, status: "watching", error: null });
   });
 
+  it("can retry a failed start after the view has closed", async () => {
+    const t = setup();
+    const v = t.view();
+    v.setDevice("A");
+    await t.tick();
+    t.starts[0].fail("camera busy");
+    await t.tick();
+    v.remove();
+    t.store.setEnabled(true);
+    await t.tick();
+    expect(t.starts).toHaveLength(2);
+    t.starts[1].ok();
+    await t.tick();
+    expect(t.store.getState().status).toBe("watching");
+  });
+
   it("reports a capture that could not be imported and a watch that ended", async () => {
     const t = setup();
     await watching(t);

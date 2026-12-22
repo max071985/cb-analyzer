@@ -40,6 +40,16 @@ export function largestArea(mask: Uint8Array, w: number): number {
   return best;
 }
 
+/** Pixels of a w×h capture that carry a temperature: all but the masked HUD areas. */
+export function scalePixels(w: number, h: number, maskHud: boolean): number {
+  if (!maskHud) return w * h;
+  let n = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) if (!isHudPixel((x + 0.5) / w, (y + 0.5) / h)) n++;
+  }
+  return n;
+}
+
 export interface CaptureClip {
   end: "high" | "low";
   /** Under the whole-picture share that the old warning names. */
@@ -56,7 +66,8 @@ export function captureClipping(
 ): CaptureClip[] {
   const found: CaptureClip[] = [];
   const add = (end: "high" | "low", pct: number) => {
-    if ((pct / 100) * pixels >= CLIP_SPOT_PX) found.push({ end, small: pct <= largePct, pct });
+    // Rounded: the backend's percentage is an f32, so 9 pixels can come back as 8.9999.
+    if (Math.round((pct / 100) * pixels) >= CLIP_SPOT_PX) found.push({ end, small: pct <= largePct, pct });
   };
   add("high", highPct);
   add("low", lowPct);

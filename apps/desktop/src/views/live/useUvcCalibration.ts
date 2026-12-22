@@ -5,7 +5,7 @@ import { captureVideoBurstB64, safeFileStem } from "../../snapshot";
 import type { ImportedCameraCapture } from "../../types";
 import { useToast } from "../../ui";
 import { useStrings } from "../../useStrings";
-import { captureClipping } from "./clipping";
+import { captureClipping, scalePixels } from "./clipping";
 import { strings } from "./strings";
 
 const PREF_TMIN = "cb-uvc-tmin";
@@ -75,7 +75,7 @@ export function useUvcCalibration() {
       const found = captureClipping(
         res.clipped_high_pct ?? 0,
         res.clipped_low_pct ?? 0,
-        res.thermal_width * res.thermal_height,
+        scalePixels(res.thermal_width, res.thermal_height, maskHud),
         CLIP_WARN_PCT,
       );
       for (const c of found) {
@@ -91,7 +91,7 @@ export function useUvcCalibration() {
         toast.show({ tone: "error", message });
       }
     },
-    [toast, s, tMin, tMax],
+    [toast, s, tMin, tMax, maskHud],
   );
 
   const captureAndImport = useCallback(
