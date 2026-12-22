@@ -79,7 +79,7 @@ Exit codes:
 This is not a pass. The report is still written.
   1  Error: wrong arguments, an unreadable file, or captures that could not be aligned at all.
 
-Once both captures have been read, the report files of an earlier run are removed from the \
+Once all input files have been opened, the report files of an earlier run are removed from the \
 output folder, so a failed run does not leave them behind.")]
     Compare {
         #[arg(long)]
@@ -372,17 +372,22 @@ fn cmd_compare(
     profile_path: Option<&Path>,
     out_dir: &Path,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let profile = match profile_path {
-        Some(p) => BoardProfile::load_json(p)?,
-        None => BoardProfile::default(),
-    };
+    if let Some(p) = profile_path {
+        std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
 
     let t0 = Instant::now();
     let golden_file = CaptureFile::read(golden_path)?;
     let uut_file = CaptureFile::read(uut_path)?;
-    // Only now: a mistyped path costs nothing, while any later failure (damaged file, no
-    // alignment) must not leave an earlier report that reads as the result of this run.
+    // Only now: a mistyped path costs nothing, while any later failure (invalid profile, damaged
+    // file, no alignment) must not leave an earlier report that reads as the result of this run.
     remove_old_report(out_dir)?;
+    let profile = match profile_path {
+        Some(p) => {
+            BoardProfile::load_json(p).map_err(|e| format!("{}: {e}", p.display()))?
+        }
+        None => BoardProfile::default(),
+    };
     let Comparison {
         golden,
         aligned,

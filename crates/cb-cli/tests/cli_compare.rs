@@ -2,8 +2,9 @@
 
 use cb_core::{
     BoardProfile, BoardSide, BoardZone, RectNorm, UvcCalibrationConfig, build_calibrated_uvc_fff,
-    AlignmentMode,
+    AlignmentMode, encode_calibrated_fff_bytes,
 };
+use cb_core::flir::decode_flir_rjpeg_bytes;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -213,6 +214,53 @@ fn failed_run_removes_the_earlier_report_and_nothing_else() {
         assert!(!out.join(name).exists(), "{name} of the earlier run is still there");
     }
     assert!(out.join("notes.txt").exists());
+}
+
+#[test]
+fn unusable_profile_does_not_leave_the_earlier_report() {
+    let dir = workdir("stale_profile");
+    let out = dir.join("out");
+    assert_eq!(compare(&sample(24), &sample(25), &out, &[]).status.code(), Some(0));
+
+    let typo = dir.join("typo.json");
+    let args = ["--profile", typo.to_str().unwrap()];
+    let o = compare(&sample(24), &sample(25), &out, &args);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(out.join("report.html").exists(), "removed after a mistyped profile path");
+
+    let invalid = dir.join("invalid.json");
+    std::fs::write(&invalid, r#"{"version": 1}"#).unwrap();
+    let args = ["--profile", invalid.to_str().unwrap()];
+    let o = compare(&sample(24), &sample(25), &out, &args);
+    assert_eq!(o.status.code(), Some(1));
+    for name in REPORT_FILES {
+        assert!(!out.join(name).exists(), "{name} of the earlier run is still there");
+    }
+}
+
+#[test]
+fn different_emissivity_settings_are_reported_unless_the_profile_sets_one() {
+    let dir = workdir("emissivity_notice");
+    // A temperature-only copy of the reference that says it was taken at emissivity 1.0.
+    let bytes = std::fs::read(sample(24)).unwrap();
+    let frame = decode_flir_rjpeg_bytes(&bytes, "a.jpg".into(), None).unwrap();
+    let copy = dir.join("uut.fff");
+    let fff = encode_calibrated_fff_bytes(&frame.temp_c, 160, 120, "FLIR C5").unwrap();
+    std::fs::write(&copy, fff).unwrap();
+    let out = dir.join("out");
+
+    let o = compare(&sample(24), &copy, &out, &["--mode", "fixed"]);
+    assert!(stdout(&o).contains("different emissivity settings"), "{}", stdout(&o));
+
+    let profile = BoardProfile {
+        emissivity_override: Some(0.9),
+        ..BoardProfile::default()
+    };
+    let profile = save_profile(&dir, &profile);
+    let args = ["--mode", "fixed", "--profile", &profile];
+    let o = compare(&sample(24), &copy, &out, &args);
+    assert!(stdout(&o).contains("Verdict    :"), "{}", stdout(&o));
+    assert!(!stdout(&o).contains("different emissivity settings"), "{}", stdout(&o));
 }
 
 #[test]

@@ -534,7 +534,7 @@ The workspace also includes `cb-cli` (`crates/cb-cli`) for scripting and verific
   - `--profile board.json` applies a board's settings, including its alignment mode and emissivity. It takes a plain JSON profile (the `profile` object inside a `.cbprofile` file), not the `.cbprofile` file itself.
   - `--mode fixed` or `--mode handheld` is optional and overrides the profile. Without both, `handheld` is used. Calibrated video is always aligned in `fixed` mode, and a note says so when this changes the mode.
   - The verdict, the warnings and, when the alignment did not pass, what to do about it are printed and match the report.
-  - Once both captures have been read, the report files of an earlier run are removed from the output folder, so a failed run does not leave them behind. Other files are not touched. If a path is mistyped, nothing is removed, so check the exit code before opening the report.
+  - Once all input files have been opened, the report files of an earlier run are removed from the output folder, so a failed run does not leave them behind. Other files are not touched. If a path is mistyped, nothing is removed, so check the exit code before opening the report.
 
   | Exit code | Meaning |
   |---|---|
