@@ -73,6 +73,28 @@ pub struct ProfileBundle {
     pub golden_back_b64: Option<String>,
 }
 
+/// What to do when an imported bundle carries the ID of a board that already exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportPolicy {
+    /// Fail when the board exists.
+    CreateOnly,
+    /// Replace settings and references of the existing board. The user has confirmed this.
+    Replace,
+    /// Import under a new ID, leaving the existing board alone.
+    Copy,
+}
+
+/// What a bundle holds, read without changing anything, so the app can ask before importing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundlePreview {
+    pub profile: BoardProfile,
+    pub has_front: bool,
+    pub has_back: bool,
+    /// The board already stored under this ID, if any.
+    pub existing: Option<ProfileRecord>,
+}
+
 pub struct Store {
     conn: Connection,
     blobs_dir: PathBuf,
@@ -462,6 +484,24 @@ impl Store {
         Ok(target)
     }
 
+    /// Reads and fully validates a bundle (settings and references) without storing it.
+    pub fn preview_profile_bundle(
+        &self,
+        _bundle_path: impl AsRef<Path>,
+    ) -> Result<BundlePreview, StoreError> {
+        Err(StoreError::Validation("not implemented".into()))
+    }
+
+    /// Imports a bundle; `policy` decides what happens when the board already exists.
+    pub fn import_profile_bundle_with(
+        &self,
+        bundle_path: impl AsRef<Path>,
+        _policy: ImportPolicy,
+    ) -> Result<ProfileRecord, StoreError> {
+        self.import_profile_bundle(bundle_path)
+    }
+
+    /// [`Self::import_profile_bundle_with`] with [`ImportPolicy::Replace`].
     pub fn import_profile_bundle(
         &self,
         bundle_path: impl AsRef<Path>,

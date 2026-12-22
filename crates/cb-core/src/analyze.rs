@@ -1,5 +1,6 @@
 use crate::align::AlignmentQuality;
-use crate::flir::ThermalFrame;
+use crate::flir::{CameraCalibration, ThermalFrame};
+use crate::uvc::CalibratedScale;
 use crate::profile::{BoardProfile, BoardSide, RectNorm};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -37,6 +38,47 @@ pub struct ThermalAnomaly {
     pub peak_env_delta_c: f32,
     pub matched_zones: Vec<String>,
     pub triage_hints: Vec<String>,
+    /// The hottest pixels sit at the top of a calibrated-video scale: the real part may be hotter.
+    #[serde(default)]
+    pub at_scale_max: bool,
+}
+
+/// Overall result, in the order the UI must check it. `None` in reports saved before 0.4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// Too little of the board could be compared to say anything.
+    NotChecked,
+    /// The alignment did not pass: findings and their absence prove nothing.
+    Weak,
+    Suspects,
+    Clear,
+}
+
+/// Caveats the user must see next to the verdict. Tagged so the UI can translate them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AnalysisNotice {
+    /// Part of the board area has no temperature in the reference.
+    ReferenceGap { pct: f32 },
+    /// The two files were decoded with different emissivity settings.
+    EmissivityMismatch { golden: f32, uut: f32 },
+    /// The two files were decoded with different reflected temperatures.
+    ReflectedTempMismatch { golden_c: f32, uut_c: f32 },
+    /// Pixels at the top of a calibrated-video scale: true temperature unknown.
+    ScaleClipped { max_c: f32, pixels: usize },
+    /// Aligned by temperature only: board and side were not verified.
+    BoardNotVerified,
+}
+
+/// Optional facts about the two captures that the temperature matrices do not carry.
+#[derive(Debug, Clone, Default)]
+pub struct AnalysisContext {
+    pub uut_calibration: Option<CameraCalibration>,
+    pub golden_scale: Option<CalibratedScale>,
+    pub uut_scale: Option<CalibratedScale>,
+    /// Temperatures were decoded with a board-level emissivity override (file values unused).
+    pub emissivity_overridden: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +104,9 @@ pub struct BoardThermalStats {
     pub global_shift_warning: Option<String>,
     #[serde(default)]
     pub roi_coverage_warning: Option<String>,
+    /// Board-area pixels (masks excluded) with no temperature in the reference.
+    #[serde(default)]
+    pub reference_gap_pixels: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +124,10 @@ pub struct AnalysisReport {
     /// Per-pixel raw delta (`uut - gold`), `NaN` outside valid ROI.
     #[serde(skip)]
     pub raw_delta_map: Vec<f32>,
+    #[serde(default)]
+    pub verdict: Option<Verdict>,
+    #[serde(default)]
+    pub notices: Vec<AnalysisNotice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,6 +149,27 @@ pub fn analyze_aligned_board(
     alignment: AlignmentQuality,
     side: BoardSide,
     profile: &BoardProfile,
+) -> AnalysisReport {
+    analyze_aligned_board_with(
+        golden,
+        uut_source,
+        aligned_uut_temp_c,
+        alignment,
+        side,
+        profile,
+        &AnalysisContext::default(),
+    )
+}
+
+/// [`analyze_aligned_board`] with what is known about the two captures (scales, settings).
+pub fn analyze_aligned_board_with(
+    golden: &ThermalFrame,
+    uut_source: &str,
+    aligned_uut_temp_c: &[f32],
+    alignment: AlignmentQuality,
+    side: BoardSide,
+    profile: &BoardProfile,
+    _ctx: &AnalysisContext,
 ) -> AnalysisReport {
     let w = golden.thermal_width;
     let h = golden.thermal_height;
@@ -299,6 +369,7 @@ pub fn analyze_aligned_board(
         env_delta_max_c: env_max,
         global_shift_warning,
         roi_coverage_warning,
+        reference_gap_pixels: 0,
     };
 
     AnalysisReport {
@@ -311,6 +382,8 @@ pub fn analyze_aligned_board(
         anomalies,
         env_delta_map,
         raw_delta_map,
+        verdict: None,
+        notices: Vec::new(),
     }
 }
 
@@ -504,6 +577,7 @@ fn collect_blobs(
                 peak_env_delta_c,
                 matched_zones,
                 triage_hints,
+                at_scale_max: false,
             });
         }
     }
@@ -607,6 +681,7 @@ mod tests {
             confidence_score: 95.0,
             passed: true,
             guidance: vec!["Alignment locked".into()],
+            method: Default::default(),
         }
     }
 

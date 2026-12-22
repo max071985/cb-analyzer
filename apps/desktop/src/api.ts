@@ -5,9 +5,11 @@ import type {
   AnalysisReport,
   BoardProfile,
   BoardSide,
-  CameraCaptureItem,
+  BundlePreview,
+  CameraCaptureList,
   CameraDeviceInfo,
   GoldenPreviewPayload,
+  ImportPolicy,
   ImportedCameraCapture,
   InspectionPayload,
   InspectionRecord,
@@ -48,12 +50,16 @@ export const api = {
       allowPoorMatch,
     }),
   runManualAlignment: (
+    /** `InspectionPayload.inspection_id` of the result the corners were marked on. */
+    inspectionId: string,
     profileId: string,
     side: BoardSide,
+    /** On `uut_raw_fov_rgb_url`, the capture as taken. */
     uutPtsNorm: [number, number][],
     goldPtsNorm: [number, number][]
   ) =>
     invoke<InspectionPayload>("run_manual_alignment", {
+      inspectionId,
       profileId,
       side,
       uutPtsNorm,
@@ -64,12 +70,16 @@ export const api = {
       frontReport,
       backReport,
     }),
-  exportHtmlReport: (profileId: string, side: BoardSide, outDir: string) =>
-    invoke<string>("export_html_report", { profileId, side, outDir }),
+  /** Writes into a new subfolder of `outDir`; returns the path of `report.html`. */
+  exportHtmlReport: (inspectionId: string, profileId: string, side: BoardSide, outDir: string) =>
+    invoke<string>("export_html_report", { inspectionId, profileId, side, outDir }),
   exportProfileBundle: (profileId: string, outPath: string) =>
     invoke<string>("export_profile_bundle", { profileId, outPath }),
-  importProfileBundle: (bundlePath: string) =>
-    invoke<ProfileRecord>("import_profile_bundle", { bundlePath }),
+  /** Reads a `.cbprofile` without changing anything. */
+  previewProfileBundle: (bundlePath: string) =>
+    invoke<BundlePreview>("preview_profile_bundle", { bundlePath }),
+  importProfileBundle: (bundlePath: string, policy: ImportPolicy) =>
+    invoke<ProfileRecord>("import_profile_bundle", { bundlePath, policy }),
   scoreLiveFrameB64: (
     profileId: string,
     side: BoardSide,
@@ -101,7 +111,7 @@ export const api = {
     invoke<string>("save_snapshot_b64", { dataUrlB64, outPath }),
   listFlirCameras: () => invoke<CameraDeviceInfo[]>("list_flir_cameras"),
   listFlirCameraCaptures: (deviceId: string, limit?: number) =>
-    invoke<CameraCaptureItem[]>("list_flir_camera_captures", {
+    invoke<CameraCaptureList>("list_flir_camera_captures", {
       deviceId,
       limit: limit ?? null,
     }),

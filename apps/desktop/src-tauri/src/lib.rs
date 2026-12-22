@@ -12,7 +12,7 @@ use cb_core::{
     align_with_manual_points, analyze_aligned_board, build_calibrated_uvc_fff, cap_dimensions,
     correlate_front_back, encode_rgb_png_bytes, encode_rgba_png_bytes, recommended_render_scale,
     render_delta_image, render_edge_wireframe_rgba, render_heat_blend_rgb, render_thermal_image,
-    UVC_CALIBRATED_CAMERA_MODEL, score_live_frame, write_comparison_report_html,
+    score_live_frame, write_comparison_report_html,
 };
 #[cfg(debug_assertions)]
 use cb_core::RectNorm;
@@ -265,6 +265,10 @@ pub struct InspectionPayload {
     /// True when the requested Handheld mode was replaced by Stand because a calibrated video
     /// capture (no visible-light photo) is involved.
     pub forced_stand: bool,
+    /// Identifies this result; manual alignment and export must name the result they act on.
+    pub inspection_id: String,
+    /// The capture as taken (not warped): what the user marks corners on in manual alignment.
+    pub uut_raw_fov_rgb_url: String,
 }
 
 fn to_data_url_rgb(img: &image::RgbImage) -> Result<String, String> {
@@ -346,28 +350,14 @@ pub fn build_inspection_payload(
         uut_camera_model: uut.calibration.camera_model.clone(),
         golden_camera_model: golden.calibration.camera_model.clone(),
         forced_stand,
+        inspection_id: String::new(),
+        uut_raw_fov_rgb_url: String::new(),
     })
 }
 
-/// True for captures made by calibrated video capture (`cb_core::uvc`): thermal only, no
-/// visible-light photo.
-pub fn is_calibrated_video(frame: &ThermalFrame) -> bool {
-    frame.calibration.camera_model == UVC_CALIBRATED_CAMERA_MODEL
-}
-
-/// The alignment mode actually used: calibrated video captures carry no visible-light photo, so
-/// feature matching may not lock and only `Fixed` has the thermal-only fallback.
-pub fn effective_mode(
-    golden: &ThermalFrame,
-    uut: &ThermalFrame,
-    requested: AlignmentMode,
-) -> AlignmentMode {
-    if is_calibrated_video(golden) || is_calibrated_video(uut) {
-        AlignmentMode::Fixed
-    } else {
-        requested
-    }
-}
+pub use cb_core::{effective_mode, is_calibrated_video};
+#[cfg(test)]
+use cb_core::UVC_CALIBRATED_CAMERA_MODEL;
 
 /// Aligns `uut` to `golden` and analyses the result. Pure compute, no locks.
 pub fn compute_inspection(

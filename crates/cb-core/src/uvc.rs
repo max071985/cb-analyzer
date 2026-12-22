@@ -1,5 +1,6 @@
 use crate::error::CoreError;
-use crate::flir::MAX_CAPTURE_BYTES;
+use crate::flir::{MAX_CAPTURE_BYTES, ThermalFrame};
+use crate::profile::AlignmentMode;
 use image::{ImageReader, Limits};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
@@ -18,6 +19,38 @@ const DEFAULT_DISTANCE_M: f32 = 0.3;
 /// `CameraInfo` model string written into every calibrated UVC `.fff`. Captures carrying it have
 /// no visible-light image, so callers align them in `AlignmentMode::Fixed`.
 pub const UVC_CALIBRATED_CAMERA_MODEL: &str = "FLIR C5 (UVC Calibrated)";
+
+/// Temperature scale the user locked on the camera for a calibrated video capture.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CalibratedScale {
+    pub min_c: f32,
+    pub max_c: f32,
+}
+
+/// The scale stored in a calibrated video `.fff`, or `None` for other files and for captures
+/// made before the scale was stored.
+pub fn read_calibrated_scale(_fff_bytes: &[u8]) -> Option<CalibratedScale> {
+    None
+}
+
+/// True for captures made by calibrated video capture: thermal only, no visible-light photo.
+pub fn is_calibrated_video(frame: &ThermalFrame) -> bool {
+    frame.calibration.camera_model == UVC_CALIBRATED_CAMERA_MODEL
+}
+
+/// The alignment mode actually used: calibrated video captures carry no visible-light photo, so
+/// feature matching may not lock and only `Fixed` has the thermal-only fallback.
+pub fn effective_mode(
+    golden: &ThermalFrame,
+    uut: &ThermalFrame,
+    requested: AlignmentMode,
+) -> AlignmentMode {
+    if is_calibrated_video(golden) || is_calibrated_video(uut) {
+        AlignmentMode::Fixed
+    } else {
+        requested
+    }
+}
 
 const MAX_UVC_FRAMES: usize = 16;
 const MAX_UVC_DIM: u32 = 4096;

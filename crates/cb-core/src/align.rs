@@ -12,6 +12,19 @@ use pure_sift::{
 };
 use serde::{Deserialize, Serialize};
 
+/// How the capture was registered to the reference.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlignmentMethod {
+    /// Visual feature matching (also the default for reports saved before this field existed).
+    #[default]
+    Features,
+    /// Temperatures only: no visual check that this is the right board or side.
+    ThermalOnly,
+    /// Four corners placed by the user.
+    Manual,
+}
+
 /// Quality metrics and live-positioning guidance for an alignment attempt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlignmentQuality {
@@ -27,6 +40,8 @@ pub struct AlignmentQuality {
     pub confidence_score: f32,
     pub passed: bool,
     pub guidance: Vec<String>,
+    #[serde(default)]
+    pub method: AlignmentMethod,
 }
 
 /// Complete aligned UUT output mapped into Golden thermal & visual coordinates.
@@ -224,6 +239,7 @@ fn align_fixed_thermal_only(
             confidence_score: 78.0,
             passed: true,
             guidance: vec!["Fixed-stand thermal alignment applied".into()],
+            method: AlignmentMethod::ThermalOnly,
         },
         h_rgb,
         h_thermal,
@@ -371,6 +387,7 @@ fn try_sift_homography(
         confidence_score,
         passed,
         guidance,
+        method: AlignmentMethod::Features,
     };
     Ok((quality, h_rgb))
 }
@@ -923,6 +940,7 @@ pub fn align_with_manual_points(
         confidence_score: 100.0,
         passed: true,
         guidance: vec!["Manual 4-point alignment applied".into()],
+        method: AlignmentMethod::Manual,
     };
 
     Ok(AlignmentResult {
@@ -997,6 +1015,7 @@ pub fn score_live_frame(
             confidence_score: 0.0,
             passed: false,
             guidance: vec![msg.into()],
+            method: AlignmentMethod::Features,
         },
         board_quad_norm: None,
     };
@@ -1101,6 +1120,7 @@ pub fn score_live_frame(
             confidence_score,
             passed,
             guidance,
+            method: AlignmentMethod::Features,
         },
         board_quad_norm,
     })

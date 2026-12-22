@@ -576,6 +576,7 @@ mod tests {
                 confidence_score: 80.0,
                 passed: true,
                 guidance: vec![],
+                method: Default::default(),
             },
             stats: BoardThermalStats {
                 valid_roi_pixels: 100,
@@ -597,6 +598,7 @@ mod tests {
                 env_delta_max_c: 15.0,
                 global_shift_warning: None,
                 roi_coverage_warning: None,
+                reference_gap_pixels: 0,
             },
             anomalies: vec![ThermalAnomaly {
                 id: 1,
@@ -613,9 +615,12 @@ mod tests {
                 peak_env_delta_c: 15.0,
                 matched_zones: vec![],
                 triage_hints: vec![],
+                at_scale_max: false,
             }],
             env_delta_map: vec![0.0; 16 * 12],
             raw_delta_map: vec![0.0; 16 * 12],
+            verdict: None,
+            notices: vec![],
         };
         let out = render_overlay_rgb(&base, &report, 16, 12, &profile);
         assert_eq!(out.dimensions(), (64, 48));

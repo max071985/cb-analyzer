@@ -112,6 +112,13 @@ impl CaptureSource for FlirRjpegSource {
 }
 
 impl ThermalFrame {
+    /// False when the file held no visible photo and `visual_rgb` was synthesized from the
+    /// temperatures, so matching pictures says nothing about which board or side this is.
+    pub fn has_visible_photo(&self) -> bool {
+        self.visual_rgb
+            != synthesize_thermal_visual(&self.temp_c, self.thermal_width, self.thermal_height)
+    }
+
     /// Returns `(min, max, median, p95)` temperatures in °C.
     pub fn summary_stats(&self) -> (f32, f32, f32, f32) {
         let mut vals: Vec<f32> = self.temp_c.iter().copied().filter(|v| v.is_finite()).collect();
