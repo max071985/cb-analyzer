@@ -10,6 +10,7 @@ vi.mock("../api", () => ({
   api: Object.fromEntries(
     [
       "listProfiles",
+      "listUnreadableBoards",
       "listInspections",
       "runInspectionFromPath",
       "runManualAlignment",
@@ -72,6 +73,7 @@ beforeEach(async () => {
   vi.useRealTimers();
   Object.values(m).forEach((f) => f.mockReset());
   m.listProfiles.mockImplementation(async () => boards);
+  m.listUnreadableBoards.mockResolvedValue([]);
   m.listInspections.mockResolvedValue([]);
   m.correlateSides.mockResolvedValue([]);
   m.runInspectionFromPath.mockImplementation(async (id: string, side: string, _m: string, path: string) => {
@@ -79,6 +81,16 @@ beforeEach(async () => {
     return payload(id, side);
   });
   await setup([board("a"), board("b", { alignment_mode: "fixed" })]);
+});
+
+describe("loading boards", () => {
+  it("names stored boards that could not be read, and shows the others", async () => {
+    m.listUnreadableBoards.mockResolvedValue(["Old PSU", "x1"]);
+    await setup([board("a")]);
+    expect(store.state.boards).toHaveLength(1);
+    expect(toasts.map((t) => t.message)).toEqual([strings.en.unreadableBoards(["Old PSU", "x1"])]);
+    expect(toasts[0].message).toContain("Old PSU, x1");
+  });
 });
 
 describe("results after board settings change", () => {

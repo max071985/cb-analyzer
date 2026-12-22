@@ -42,7 +42,7 @@ export function CameraWatchChip() {
   cameraWatch.notices = {
     imported: (name) => toast.show({ tone: "ok", message: s.imported(name) }),
     startFailed: (why) => toast.show({ tone: "error", message: s.startFailed(why), action: retry }),
-    importFailed: (name, why) => toast.show({ tone: "error", message: s.importFailed(name ?? s.aCapture, why) }),
+    importFailed: (name, why) => toast.show({ tone: "error", message: name ? s.importFailed(name, why) : s.problem(why) }),
     ended: (why) => toast.show({ tone: "error", message: s.ended(why), action: retry }),
     unclaimed: (path) => store.onFileDetected(path),
   };

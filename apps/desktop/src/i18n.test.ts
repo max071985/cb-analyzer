@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAnomalyHints, formatGuidance, formatManualError } from "./i18n";
+import { formatAnomalyHints, formatGuidance, formatReason } from "./i18n";
 import type { ThermalAnomaly } from "./types";
 import { strings } from "./views/live/strings";
 
@@ -40,8 +40,29 @@ describe("texts from the Rust side in Russian", () => {
   it("explains refused corners", () => {
     const why =
       "Alignment failed: the corners would mirror or badly distort the capture — place the same four corners in the same order on both pictures";
-    expect(formatManualError(why, "ru")).toMatch(/^С такими углами/);
-    expect(formatManualError(why, "en")).toBe(why);
+    expect(formatReason(why, "ru")).toMatch(/^С такими углами/);
+    expect(formatReason(why, "en")).toBe(why);
+  });
+
+  // As written by the desktop backend; the last part of some comes from the system.
+  it.each([
+    "This result has been replaced or the board has changed. Inspect the capture again.",
+    "The reference or board settings changed during the inspection. Inspect the capture again.",
+    "The folder was removed or renamed.",
+    "It was replaced by another folder with the same name.",
+    "It has not been reachable for 15 seconds.",
+    "It could not be told whether this file is new, so it was not imported. Import it from the list if needed.",
+    "The camera is not reachable. Automatic import will go on when it is connected again.",
+    "The selected device is not a FLIR camera.",
+    "The watch failed unexpectedly.",
+    "camera device not found: usb#1",
+  ])("translates %s", (line) => {
+    expect(formatReason(line, "ru")).toMatch(/^[А-ЯЁ][^A-Za-z]*(FLIR)?[^A-Za-z]*$/);
+  });
+
+  it("keeps the system's own details", () => {
+    expect(formatReason("Tried 3 times: USB error", "ru")).toBe("Три попытки не удались: USB error");
+    expect(formatReason("The files on the camera cannot be read (access denied).", "ru")).toBe("Файлы на камере не читаются (access denied).");
   });
 });
 

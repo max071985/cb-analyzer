@@ -1,3 +1,4 @@
+import { formatReason } from "../../i18n";
 import { defineStrings } from "../../useStrings";
 
 export const strings = defineStrings({
@@ -352,7 +353,7 @@ export const strings = defineStrings({
     listFailed: (why: string) => `Не удалось прочитать файлы на камере. ${why}`,
     listTruncated: "На камере больше файлов, чем удалось прочитать, поэтому старых файлов здесь может не быть.",
     retry: "Повторить",
-    watchFailed: (why: string) => `Автоимпорт не работает. ${why}`,
+    watchFailed: (why: string) => `Автоимпорт не работает. ${formatReason(why, "ru")}`,
 
     missingTitle: "Выбранная камера не подключена",
     missingHelp: (label: string) => `Нет камеры: ${label}. Подключите её и нажмите «Запустить камеру» или выберите другую в списке.`,

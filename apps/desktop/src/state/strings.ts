@@ -1,4 +1,4 @@
-import { formatManualError } from "../i18n";
+import { formatReason } from "../i18n";
 import { defineStrings } from "../useStrings";
 
 const ruPlural = new Intl.PluralRules("ru");
@@ -25,6 +25,8 @@ export const strings = defineStrings({
     warmUpTitle: "Cancel the warm-up timer",
     warmDone: "Warm-up finished. Ready to capture.",
     loadFailed: (e: string) => `Could not load your boards. ${e}`,
+    unreadableBoards: (names: string[]) =>
+      `${names.length} ${names.length === 1 ? "board" : "boards"} could not be read and ${names.length === 1 ? "is" : "are"} not listed: ${names.join(", ")}. Nothing was deleted.`,
     retry: "Retry",
     imported: (name: string) => `Imported ${name}`,
     importFailed: (e: string) => `Could not import the board. ${e}`,
@@ -107,13 +109,15 @@ export const strings = defineStrings({
     warmUpTitle: "Отменить таймер прогрева",
     warmDone: "Прогрев завершён. Можно снимать.",
     loadFailed: (e: string) => `Не удалось загрузить список плат. ${e}`,
+    unreadableBoards: (names: string[]) =>
+      `Не удалось прочитать платы (${names.length}), поэтому их нет в списке: ${names.join(", ")}. Ничего не удалено.`,
     retry: "Повторить",
     imported: (name: string) => `Плата «${name}» импортирована`,
     importFailed: (e: string) => `Не удалось импортировать плату. ${e}`,
     exportedBoard: (path: string) => `Плата сохранена: ${path}`,
     exportBoardFailed: (e: string) => `Не удалось экспортировать плату. ${e}`,
     reportSaved: (path: string) => `Отчёт сохранён: ${path}`,
-    reportFailed: (e: string) => `Не удалось сохранить отчёт. ${e}`,
+    reportFailed: (e: string) => `Не удалось сохранить отчёт. ${formatReason(e, "ru")}`,
     referenceSaved: (side: string) => `Эталон (${side}) сохранён`,
     watchFailed: (e: string) => `Не удалось следить за этой папкой. ${e}`,
     watchSkipped: (side: string) => `Новый снимок пропущен: у платы нет эталона (${side}).`,
@@ -140,7 +144,7 @@ export const strings = defineStrings({
     sideBack: "обратная сторона",
     unsupported: "Такой тип файла не поддерживается.",
     oneReference: "Перетащите один снимок исправной платы: он станет эталоном.",
-    manualFailed: (e: string) => `Не удалось совместить вручную. ${formatManualError(e, "ru")}`,
+    manualFailed: (e: string) => `Не удалось совместить вручную. ${formatReason(e, "ru")}`,
     timedOut: "Проверка не завершилась за 3 минуты. Повторите.",
     filed: (board: string, side: string) => `Снимок отнесён к плате «${board}» (${side}).`,
     filedAsReference: (board: string, side: string) => `У платы «${board}» ещё нет эталона (${side}): этот снимок станет им.`,
@@ -149,7 +153,7 @@ export const strings = defineStrings({
     noReferenceNow: "У этой стороны больше нет эталона. Сначала добавьте его.",
     manualReplaced: "Пока вы отмечали углы, результат сменился, поэтому ничего не применено.",
     reportGone: "Этого результата больше нет, отчёт не сохранён.",
-    watchStopped: (dir: string, e: string) => `Слежение за папкой ${dir} прекратилось. ${e}`,
+    watchStopped: (dir: string, e: string) => `Слежение за папкой ${dir} прекратилось. ${formatReason(e, "ru")}`,
     watchAgain: "Следить снова",
     importExistsTitle: "Такая плата уже есть",
     importExistsBody: (mine: string, theirs: string) => `В файле плата «${theirs}». У вас она уже есть: «${mine}».`,

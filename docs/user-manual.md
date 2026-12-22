@@ -230,7 +230,7 @@ When inspection finishes, the stage displays the board and the right-hand panel 
 | *‹N› px reached the top of the scale (‹max›)…* | Raise the scale maximum and capture again (calibrated video) |
 | *Board and side were not verified: the capture was lined up by temperature only…* | Check that the board and side are the reference's |
 
-In a finding, **≥** before a temperature or ΔT means the reading is at the top of a calibrated video scale. Pixels that were not compared are striped grey on the **Heat** layer and in the exported report. The **Difference** layer inside the app does not stripe them, so hover to check an area that shows no difference.
+In a finding, **≥** before a temperature or ΔT means the reading is at the top of a calibrated video scale. Pixels that were not compared are striped grey on the **Heat** and **Difference** layers and in the exported report.
 
 ### Step 3: Switch Layers & Check Alignment Quality
 Use the floating pill bar at the bottom of the stage (or keys `1`–`5`) to switch between the 5 inspection layers:

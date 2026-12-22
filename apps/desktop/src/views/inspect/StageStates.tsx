@@ -1,3 +1,4 @@
+import { formatReason, useI18n } from "../../i18n";
 import { Button, Dialog, Kbd, Segmented, Spinner } from "../../ui";
 import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
@@ -166,6 +167,7 @@ export interface ErrorStateProps {
 
 export function ErrorState({ kind, message, guide, onChoose, onRetry, timedOut, onBack, onRetryStand, onOpenCamera, onCalibrated }: ErrorStateProps) {
   const s = useStrings(strings);
+  const { locale } = useI18n();
   const specific = guide.id !== "other";
   // advice about the file does not fit when the file was not the problem
   const fileHint = !timedOut && !/\bchanged\b/i.test(message);
@@ -183,7 +185,7 @@ export function ErrorState({ kind, message, guide, onChoose, onRetry, timedOut, 
         </>
       ) : (
         <>
-          <p className={styles.detail}>{message}</p>
+          <p className={styles.detail}>{formatReason(message, locale)}</p>
           {fileHint && <p className={styles.body}>{s.errHint}</p>}
         </>
       )}

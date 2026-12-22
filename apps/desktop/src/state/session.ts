@@ -194,6 +194,10 @@ export class SessionStore {
     const token = ++this.initToken;
     try {
       await this.refreshBoards();
+      const unreadable = await api.listUnreadableBoards().catch(() => []);
+      if (token === this.initToken && unreadable.length) {
+        this.toast({ message: this.env.s.unreadableBoards(unreadable), tone: "error" });
+      }
     } catch (e) {
       if (token !== this.initToken) return;
       this.set({ loaded: true });

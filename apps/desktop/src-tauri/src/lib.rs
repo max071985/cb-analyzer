@@ -14,7 +14,7 @@ use cb_core::{
     ThermalFrame, ThroughBoardMatch, UvcCalibrationConfig, align_to_golden_with,
     align_with_manual_points, analyze_aligned_board_with, build_calibrated_uvc_fff, cap_dimensions,
     correlate_front_back, encode_rgb_png_bytes, encode_rgba_png_bytes, recommended_render_scale,
-    render_delta_image, render_edge_wireframe_rgba, render_heat_blend_rgb, render_thermal_image,
+    render_delta_map_image, render_edge_wireframe_rgba, render_heat_blend_rgb, render_thermal_image,
     read_calibrated_scale, score_live_frame, write_comparison_report_html,
 };
 #[cfg(debug_assertions)]
@@ -376,7 +376,7 @@ pub fn build_inspection_payload(
     let scale = recommended_render_scale(w, h);
     let gold_img = render_thermal_image(&golden.temp_c, w, h, t_min, t_max, scale);
     let uut_img = render_thermal_image(&aligned.aligned_uut_temp_c, w, h, t_min, t_max, scale);
-    let delta_img = render_delta_image(&report.env_delta_map, w, h, 20.0, scale);
+    let delta_img = render_delta_map_image(report, w, h, 20.0, scale);
     let blend_img = render_heat_blend_rgb(&aligned.aligned_uut_fov_rgb, report, w, h);
     // The pictures manual alignment points refer to: the reference's field of view at the
     // size `align_with_manual_points` works in, with the capture not warped.
@@ -1424,7 +1424,11 @@ fn app_version(app: AppHandle) -> String {
 #[tauri::command]
 async fn check_for_updates(app: AppHandle) -> Result<updater::UpdateCheckResult, String> {
     let ver = app.package_info().version.to_string();
-    updater::check_latest_release(&ver).await
+    let portable = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(is_portable))
+        .unwrap_or(false);
+    updater::check_latest_release_for(&ver, portable).await
 }
 
 #[tauri::command]

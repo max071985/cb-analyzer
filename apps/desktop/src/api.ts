@@ -24,6 +24,8 @@ import type { ThemeDef, ThemeList } from "./theme/types";
 
 export const api = {
   listProfiles: () => invoke<ProfileRecord[]>("list_profiles"),
+  /** Names of stored boards that cannot be read and are therefore missing from the list. */
+  listUnreadableBoards: () => invoke<string[]>("list_unreadable_boards"),
   saveProfile: (profile: BoardProfile) =>
     invoke<ProfileRecord>("save_profile", { profile }),
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),

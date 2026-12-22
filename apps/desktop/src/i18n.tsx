@@ -90,14 +90,40 @@ export function formatGuidance(lines: string[], locale: Locale): string[] {
   });
 }
 
-/** A refused hand alignment, which is shown as the backend words it. */
-export function formatManualError(message: string, locale: Locale): string {
+/** Reasons the Rust side gives in English, shown after one of our own sentences. */
+const REASONS: [RegExp, string][] = [
+  [
+    /would mirror or badly distort/,
+    "С такими углами снимок был бы отражён или сильно искажён: отметьте одни и те же четыре угла в одном порядке на обеих картинках.",
+  ],
+  [/collinear or degenerate/, "Точки совпадают или лежат на одной прямой: отметьте четыре разных угла."],
+  [/^This result has been replaced or the board has changed/, "Этот результат заменён, или плата изменилась. Проверьте снимок ещё раз."],
+  [
+    /^The reference or board settings changed during the inspection/,
+    "Во время проверки изменились эталон или настройки платы. Проверьте снимок ещё раз.",
+  ],
+  [/^The folder was removed or renamed/, "Папку удалили или переименовали."],
+  [/^It was replaced by another folder/, "Её заменили другой папкой с тем же именем."],
+  [/^It has not been reachable/, "Она недоступна уже 15 секунд."],
+  [/^It could not be told whether this file is new/, "Не удалось понять, новый ли это файл. Если он нужен, импортируйте его из списка."],
+  [
+    /^The camera is not reachable/,
+    "Камера недоступна. Автоимпорт продолжится, когда она снова подключится.",
+  ],
+  [/^The selected device is not a FLIR camera/, "Выбранное устройство — не камера FLIR."],
+  [/^The watch failed unexpectedly/, "Внутренняя ошибка."],
+  [/^camera device not found/, "Камера не найдена."],
+  [/^Tried 3 times: /, "Три попытки не удались: "],
+  [/^Watching it failed: /, "Сбой слежения: "],
+  [/^The files on the camera cannot be read \(/, "Файлы на камере не читаются ("],
+];
+
+export function formatReason(message: string, locale: Locale): string {
   if (locale === "en") return message;
-  if (/would mirror or badly distort/.test(message)) {
-    return "С такими углами снимок был бы отражён или сильно искажён: отметьте одни и те же четыре угла в одном порядке на обеих картинках.";
-  }
-  if (/collinear or degenerate/.test(message)) return "Точки совпадают или лежат на одной прямой: отметьте четыре разных угла.";
-  return message;
+  const hit = REASONS.find(([re]) => re.test(message));
+  if (!hit) return message;
+  // Texts that end in ": " or "(" are followed by details from the system, kept as they are.
+  return /[(\s]$/.test(hit[1]) ? message.replace(hit[0], hit[1]) : hit[1];
 }
 
 export function formatAnomalyHints(
