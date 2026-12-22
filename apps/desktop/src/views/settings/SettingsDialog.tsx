@@ -177,6 +177,7 @@ export function SettingsDialog({ showUpdates = false, onClose }: SettingsDialogP
       setAsked(true);
       setAppVer(res.current_version);
     } catch (e) {
+      setAsked(false);
       setUpdateError(messageOf(e));
     } finally {
       setCheckingUpdate(false);

@@ -34,7 +34,7 @@ The redesigned interface is built around one bench rule: **the only strong colou
 - **Single-screen workspace:** The board image fills the stage; the top bar and right-hand findings panel stay neutral and quiet so hot (red/orange) and cold (blue) anomalies stand out immediately.
 - **One primary action at a time:** Controls appear only when relevant to the current state.
 - **Plain bench terminology:** *Board* (profile), *Reference* (known-good capture), *Capture* (board under test), *Stand* / *Handheld* (shooting mode).
-- **100% offline & local:** All board profiles, reference captures, inspection history, and custom themes live locally on your PC. No internet connection or paid camera SDK is required. If there is a connection, the app only asks GitHub for the latest version, and you can switch that off in **Settings**.
+- **Works offline, data stays local:** All board profiles, reference captures, inspection history, and custom themes live locally on your PC. No internet connection or paid camera SDK is required. If there is a connection, the app only asks GitHub for the latest version, and you can switch that off in **Settings**.
 - **Bilingual EN / RU:** Switch between English and Russian at any time in **Settings**; keyboard shortcuts work regardless of whether your keyboard is currently in English or Russian layout.
 
 ---
