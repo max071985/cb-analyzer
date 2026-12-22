@@ -168,7 +168,7 @@ pub fn render_heat_blend_rgb(
         if !was_compared(report, w, h, tx, ty) {
             let stripe = hatch(x, y).0;
             for c in 0..3 {
-                px.0[c] = ((px.0[c] as u16 + stripe[c] as u16) / 2) as u8;
+                px.0[c] = ((px.0[c] as u16 * 7 + stripe[c] as u16 * 3) / 10) as u8;
             }
         }
     }
