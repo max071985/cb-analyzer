@@ -110,6 +110,10 @@ const REASONS: [RegExp, string][] = [
     /^The camera is not reachable/,
     "Камера недоступна. Автоимпорт продолжится, когда она снова подключится.",
   ],
+  [
+    /^Another camera is connected now/,
+    "Подключена другая камера. Снимки, которые на ней уже есть, не импортируются — только новые.",
+  ],
   [/^The selected device is not a FLIR camera/, "Выбранное устройство — не камера FLIR."],
   [/^The watch failed unexpectedly/, "Внутренняя ошибка."],
   [/^camera device not found/, "Камера не найдена."],

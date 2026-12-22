@@ -53,6 +53,7 @@ describe("texts from the Rust side in Russian", () => {
     "It has not been reachable for 15 seconds.",
     "It could not be told whether this file is new, so it was not imported. Import it from the list if needed.",
     "The camera is not reachable. Automatic import will go on when it is connected again.",
+    "Another camera is connected now. Captures already on it are not imported, only those taken from now on.",
     "The selected device is not a FLIR camera.",
     "The watch failed unexpectedly.",
     "camera device not found: usb#1",

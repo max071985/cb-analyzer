@@ -344,6 +344,19 @@ impl CaptureDiffTracker {
         out
     }
 
+    /// For a camera that came back under another ID: if none of its files are known, it is a
+    /// different camera, and its files become the new baseline instead of counting as new.
+    /// Returns whether that happened.
+    pub fn reseed_if_unrelated(&mut self, listing: &CaptureListing) -> bool {
+        let unrelated = !self.seen.is_empty()
+            && !listing.items.is_empty()
+            && !listing.items.iter().any(|i| self.is_seen(i));
+        if unrelated {
+            self.seed_listing(listing);
+        }
+        unrelated
+    }
+
     fn is_seen(&self, item: &CameraCaptureItem) -> bool {
         self.seen.get(&capture_key(item)).is_some_and(|dates| {
             dates

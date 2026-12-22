@@ -439,7 +439,7 @@ Files that were already in the folder are left alone; only files saved after you
 
 **Which file is imported.** The list is read again before importing, so **Import latest** takes the newest file on the camera. The line under the list shows **Newest:** or **Selected:** with the file name and time. If the file you picked is no longer there, nothing is imported.
 
-**Auto-import keeps running.** Once a shutter press has been imported, auto-import stays on after you leave the window, and the top bar shows **Camera auto-import on**; click it to stop. If you close the window before anything was imported, it stops. Auto-import works only with a FLIR camera.
+**Auto-import keeps running.** Once a shutter press has been imported, auto-import stays on after you leave the window, and the top bar shows **Camera auto-import on**; click it to stop. If you close the window before anything was imported, it stops. Auto-import works only with a FLIR camera. If you connect a different FLIR, the captures already on it are left alone and only new ones are imported.
 
 **Save preview PNG** saves only a picture of the live video. It has no temperatures and cannot be inspected.
 

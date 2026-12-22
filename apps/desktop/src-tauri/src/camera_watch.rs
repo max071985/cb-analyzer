@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const NOT_FLIR: &str = "The selected device is not a FLIR camera.";
+const OTHER_CAMERA: &str = "Another camera is connected now. Captures already on it are not imported, \
+                            only those taken from now on.";
 const UNREACHABLE: &str = "The camera is not reachable. Automatic import will go on when it \
                            is connected again.";
 const MAX_IMPORT_TRIES: u8 = 3;
@@ -67,6 +69,8 @@ pub struct Watch {
     failed_polls: u32,
     failed_while_connected: u32,
     reported_unreachable: bool,
+    /// The ID changed, so it may be another camera.
+    id_changed: bool,
 }
 
 impl Watch {
@@ -81,6 +85,7 @@ impl Watch {
             failed_polls: 0,
             failed_while_connected: 0,
             reported_unreachable: false,
+            id_changed: false,
         }
     }
 
@@ -107,6 +112,10 @@ impl Watch {
         self.failed_polls = 0;
         self.failed_while_connected = 0;
         self.reported_unreachable = false;
+
+        if std::mem::take(&mut self.id_changed) && self.tracker.reseed_if_unrelated(&listing) {
+            report(self.error(None, OTHER_CAMERA.into(), false));
+        }
 
         let update = self.tracker.update_listing(&listing);
         for item in update.uncertain {
@@ -167,6 +176,7 @@ impl Watch {
         // A reconnected camera may come back under another ID.
         if !connected && let Some(flir) = cameras.into_iter().find(|c| c.is_flir) {
             self.active_id = flir.device_id;
+            self.id_changed = true;
             return Ok(());
         }
         self.failed_polls = self.failed_polls.saturating_add(1);
@@ -444,6 +454,37 @@ mod tests {
         let heard = run(&camera, 4);
         assert_eq!(heard.captures[0].watched_device_id, "cam");
         assert_eq!(heard.captures[0].device_id, "cam-again");
+    }
+
+    #[test]
+    fn files_already_on_a_different_camera_are_not_imported() {
+        let theirs = [item("x1", "FLIR0500.jpg"), item("x2", "FLIR0501.jpg")];
+        let after = [theirs[0].clone(), theirs[1].clone(), item("x3", "FLIR0502.jpg")];
+        let camera = Fake::with([
+            Ok(whole(&[item("o1", "FLIR0001.jpg")])),
+            Err("gone".into()),
+            Ok(whole(&theirs)),
+            Ok(whole(&theirs)),
+            Ok(whole(&after)),
+        ]);
+        *camera.cameras.borrow_mut() = vec![device("other", true)];
+        let heard = run(&camera, 8);
+        assert_eq!(*camera.imports.borrow(), [("other".into(), "FLIR0502.jpg".into())]);
+        assert_eq!(heard.errors, [error(None, OTHER_CAMERA, false)]);
+    }
+
+    #[test]
+    fn a_capture_taken_while_the_same_camera_was_away_is_imported() {
+        let known = item("o1", "FLIR0001.jpg");
+        let camera = Fake::with([
+            Ok(whole(&[known.clone()])),
+            Err("gone".into()),
+            Ok(whole(&[known, item("o2", "FLIR0002.jpg")])),
+        ]);
+        *camera.cameras.borrow_mut() = vec![device("cam-again", true)];
+        let heard = run(&camera, 5);
+        assert_eq!(*camera.imports.borrow(), [("cam-again".into(), "FLIR0002.jpg".into())]);
+        assert!(heard.errors.is_empty());
     }
 
     #[test]
