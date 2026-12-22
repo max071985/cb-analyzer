@@ -5,6 +5,9 @@
 > *Russian version:* [Руководство пользователя (Markdown)](user-manual.ru.md) · [Interactive HTML](user-manual.ru.html)
 
 > [!NOTE]
+> **New in 0.4.1:** **Update and restart** in **Settings** installs a new version in place and opens the app again with your work, after making a copy of your data. **Go back to an older version…** works the same way ([section 9](#9-settings-language--custom-themes)).
+
+> [!NOTE]
 > **New in 0.4.0:** a result now says when the board was not checked or the match is weak ([section 5](#step-2-read-the-verdict--hot-faults)), results made with old board settings are marked out of date, captures that fail in a batch stay listed with **Retry**, and importing a board you already have asks first ([section 4.1](#41-choosing-importing--exporting-boards)). The front and the back can each have their own **Board area**. The app tells you at start when a newer version is out, and **Settings** can take you back to an older one.
 
 > [!NOTE]
