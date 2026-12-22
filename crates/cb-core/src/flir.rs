@@ -523,7 +523,7 @@ fn parse_fff_container(
     // camera's on-screen overlay (about a fifth of the picture), so only a majority is rejected.
     if temp_c.iter().filter(|t| t.is_finite()).count() * 2 < temp_c.len() {
         return Err(CoreError::InvalidFff(
-            "This file has no usable temperatures: most pixels cannot be converted. Take the capture again with the original radiometric file."
+            "This file has no usable temperatures: most pixels cannot be converted. Use the original file straight from the camera, or take the capture again."
                 .into(),
         ));
     }
