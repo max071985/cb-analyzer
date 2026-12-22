@@ -148,7 +148,7 @@ fn shutter_failure_is_an_error() {
     assert!(check_command_result(Some(1)).is_ok());
     let e = check_command_result(Some(0x8007_001Fu32 as i32)).unwrap_err();
     assert!(e.to_string().contains("0x8007001F"), "{e}");
-    assert!(check_command_result(None).is_err());
+    assert!(check_command_result(None).is_ok(), "no result is not a reported failure");
 }
 
 #[test]

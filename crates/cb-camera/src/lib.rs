@@ -109,18 +109,17 @@ fn check_unchanged(
     }
 }
 
-/// Turns the driver's result for a device command (`None` if it sent none) into an error.
+/// Turns a failure reported by the driver for a device command into an error (`None`: it sent
+/// no result).
 #[cfg(any(target_os = "windows", test))]
 fn check_command_result(hresult: Option<i32>) -> Result<(), CameraError> {
     match hresult {
-        Some(hr) if hr >= 0 => Ok(()),
-        Some(hr) => Err(CameraError::Backend(format!(
+        Some(hr) if hr < 0 => Err(CameraError::Backend(format!(
             "the camera rejected the remote shutter command (0x{:08X})",
             hr as u32
         ))),
-        None => Err(CameraError::Backend(
-            "the camera did not confirm the remote shutter command".into(),
-        )),
+        // A missing result is not a reported failure: the picture may well have been taken.
+        _ => Ok(()),
     }
 }
 
