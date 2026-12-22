@@ -1,4 +1,5 @@
 use crate::error::CoreError;
+use crate::uvc::UVC_CALIBRATED_CAMERA_MODEL;
 use image::{ImageFormat, ImageReader, Limits, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 use std::io::{Cursor, Read};
@@ -6,8 +7,15 @@ use std::path::{Path, PathBuf};
 
 /// Maximum size of a single radiometric capture file (`.jpg` or `.fff`) read into memory.
 pub const MAX_CAPTURE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_THERMAL_DIM: usize = 4096;
+/// Largest thermal matrix accepted, in either orientation: the biggest microbolometers are about
+/// 1280x1024, and comparing much larger (crafted) files takes minutes.
+const MAX_THERMAL_LONG: usize = 1280;
+const MAX_THERMAL_SHORT: usize = 1024;
 const MAX_VISUAL_DIM: usize = 8192;
+
+pub(crate) fn thermal_dims_within_limit(w: usize, h: usize) -> bool {
+    w.max(h) <= MAX_THERMAL_LONG && w.min(h) <= MAX_THERMAL_SHORT
+}
 
 /// Reads a capture file from disk with a strict `MAX_CAPTURE_BYTES` size cap.
 pub fn read_capture_file(path: &Path) -> Result<Vec<u8>, CoreError> {
@@ -346,7 +354,7 @@ fn valid_fff_table(idx_off: usize, idx_cnt: usize, len: usize) -> bool {
             .is_some_and(|end| end <= len)
 }
 
-fn detect_fff_table(fff: &[u8]) -> Option<(usize, usize, bool)> {
+pub(crate) fn detect_fff_table(fff: &[u8]) -> Option<(usize, usize, bool)> {
     if fff.len() < 64 || &fff[0..4] != b"FFF\0" {
         return None;
     }
@@ -426,6 +434,12 @@ fn parse_fff_container(
     let cam_rec = cam_slice.ok_or(CoreError::MissingFffRecord(0x20))?;
 
     let calibration = parse_camera_info(cam_rec)?;
+    // Calibrated video temperatures are already final: an emissivity override must not rescale them.
+    let emissivity_override = if calibration.camera_model == UVC_CALIBRATED_CAMERA_MODEL {
+        None
+    } else {
+        emissivity_override
+    };
     let mut pip = match pip_slice {
         Some(p) => parse_pip_info(p)?,
         None => PipInfo {
@@ -454,9 +468,9 @@ fn parse_fff_container(
     } else {
         u16::from_le_bytes([raw_rec[4], raw_rec[5]])
     } as usize;
-    if raw_w > MAX_THERMAL_DIM || raw_h > MAX_THERMAL_DIM {
+    if !thermal_dims_within_limit(raw_w, raw_h) {
         return Err(CoreError::InvalidFff(format!(
-            "thermal dimensions {raw_w}x{raw_h} exceed {MAX_THERMAL_DIM}x{MAX_THERMAL_DIM} limit"
+            "thermal image {raw_w}x{raw_h} is larger than any supported sensor ({MAX_THERMAL_LONG}x{MAX_THERMAL_SHORT})"
         )));
     }
     let raw_data = &raw_rec[32..];
@@ -486,6 +500,13 @@ fn parse_fff_container(
         ));
     };
 
+    // Equal pixel counts are not enough: a different shape would scramble the rows.
+    if (raw_w > 0 && raw_w != decoded_w) || (raw_h > 0 && raw_h != decoded_h) {
+        return Err(CoreError::InvalidFff(format!(
+            "thermal header says {raw_w}x{raw_h} but the image is {decoded_w}x{decoded_h}"
+        )));
+    }
+
     let thermal_width = if raw_w > 0 { raw_w } else { decoded_w };
     let thermal_height = if raw_h > 0 { raw_h } else { decoded_h };
     if thermal_width == 0 || thermal_height == 0 || raw_u16.len() != thermal_width * thermal_height
@@ -498,6 +519,14 @@ fn parse_fff_container(
     }
 
     let temp_c = raw_to_celsius(&raw_u16, &calibration, emissivity_override);
+    // A comparison over unreadable pixels would report a clean board. Calibrated video masks the
+    // camera's on-screen overlay (about a fifth of the picture), so only a majority is rejected.
+    if temp_c.iter().filter(|t| t.is_finite()).count() * 2 < temp_c.len() {
+        return Err(CoreError::InvalidFff(
+            "This file has no usable temperatures: most pixels cannot be converted. Take the capture again with the original radiometric file."
+                .into(),
+        ));
+    }
     let visual_rgb = match vis_slice {
         Some(vis_rec) => decode_embedded_visual(vis_rec)?,
         None => {
@@ -790,9 +819,16 @@ fn parse_camera_info(rec: &[u8]) -> Result<CameraCalibration, CoreError> {
     let planck_r1 = f32_at(88);
     let planck_b = f32_at(92);
     let planck_f = f32_at(96);
-    if !emissivity.is_finite() || !planck_f.is_finite() {
+    // The small margin above 1.0 is for float rounding.
+    if !(emissivity > 0.0 && emissivity <= 1.001) || !planck_f.is_finite() {
         return Err(CoreError::InvalidFff(
             "invalid emissivity or Planck F in CameraInfo".into(),
+        ));
+    }
+    // 0 and NaN mean "not set" and fall back to 20 °C when converting.
+    if f32_at(40).is_infinite() {
+        return Err(CoreError::InvalidFff(
+            "invalid reflected temperature in CameraInfo".into(),
         ));
     }
     if !planck_r1.is_finite() || planck_r1 <= 0.0 || !planck_b.is_finite() || planck_b <= 0.0 {
@@ -803,7 +839,12 @@ fn parse_camera_info(rec: &[u8]) -> Result<CameraCalibration, CoreError> {
     let planck_o = if rec.len() >= 780 { i32_at(776) } else { 0 };
     let planck_r2 = if rec.len() >= 784 {
         let v = f32_at(780);
-        if v.is_finite() && v > 0.0 { v } else { 1.0 }
+        if !(v.is_finite() && v > 0.0) {
+            return Err(CoreError::InvalidFff(
+                "invalid Planck R2 in CameraInfo".into(),
+            ));
+        }
+        v
     } else {
         1.0
     };
@@ -863,9 +904,9 @@ fn decode_flir_16bit_png(
         .map_err(|e| CoreError::PngDecode(e.to_string()))?;
     let png_info = reader.info();
     let (pw, ph) = (png_info.width as usize, png_info.height as usize);
-    if pw == 0 || ph == 0 || pw > MAX_THERMAL_DIM || ph > MAX_THERMAL_DIM {
+    if pw == 0 || ph == 0 || !thermal_dims_within_limit(pw, ph) {
         return Err(CoreError::PngDecode(format!(
-            "thermal PNG dimensions {pw}x{ph} exceed {MAX_THERMAL_DIM}x{MAX_THERMAL_DIM} limit"
+            "thermal image {pw}x{ph} is empty or larger than any supported sensor ({MAX_THERMAL_LONG}x{MAX_THERMAL_SHORT})"
         )));
     }
     let out_size = reader
@@ -900,7 +941,11 @@ fn decode_flir_16bit_png(
 }
 
 fn raw_to_celsius(raw: &[u16], cal: &CameraCalibration, emiss_override: Option<f32>) -> Vec<f32> {
-    let emiss = emiss_override.unwrap_or(cal.emissivity).clamp(0.05, 1.0) as f64;
+    // Board profiles accept overrides from 0.01, so that is the smallest value honoured. The
+    // file's own value is validated when parsed and used as it is.
+    let emiss = emiss_override
+        .map(|e| e.clamp(0.01, 1.0))
+        .unwrap_or_else(|| cal.emissivity.min(1.0)) as f64;
     let r1 = cal.planck_r1 as f64;
     let r2 = cal.planck_r2 as f64;
     let b = cal.planck_b as f64;
