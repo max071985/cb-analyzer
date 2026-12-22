@@ -373,6 +373,7 @@ dependencies = [
  "image",
  "notify",
  "reqwest",
+ "rfd",
  "semver",
  "serde",
  "serde_json",
