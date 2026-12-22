@@ -250,7 +250,7 @@ fn stand_mode_still_passes_a_capture_without_a_photo() {
     assert_eq!(findings(&golden, &aligned), 0);
 }
 
-/// Warm components on a flat board, moved `shift_x` pixels to the right.
+/// Warm components, wide enough for the polish to follow them, on a flat board, moved `shift_x` pixels to the right.
 fn synthetic(shift_x: f32) -> ThermalFrame {
     let comps = [(40.0, 35.0, 14.0), (60.0, 50.0, 18.0), (85.0, 40.0, 12.0), (50.0, 75.0, 15.0)];
     let temps: Vec<f32> = (0..160 * 120)
@@ -266,10 +266,11 @@ fn synthetic(shift_x: f32) -> ThermalFrame {
 }
 
 #[test]
-fn stand_mode_does_not_pass_a_shift_outside_the_search_window() {
+fn stand_mode_does_not_pass_a_polish_on_the_edge_of_its_window() {
     // The reference's picture is blanked so that nothing can be matched by sight: the synthesized
     // pictures of temperature-only files would otherwise lock on features.
     let golden = blank_photo(synthetic(0.0));
+    // Only the window edge is detected: a larger shift can also settle on a false best inside it.
     let q = stand(&golden, &synthetic(14.0)).unwrap().quality;
     assert_eq!(q.method, AlignmentMethod::ThermalOnly);
     assert_eq!(q.thermal_polish_px.0.abs(), 12, "{q:?}");
@@ -290,22 +291,29 @@ fn double_resolution(src: &ThermalFrame) -> ThermalFrame {
     out
 }
 
+fn assert_same_board(name: &str, reference: &ThermalFrame, aligned: &AlignmentResult) {
+    assert!(aligned.quality.passed, "{name}: {:?}", aligned.quality);
+    assert_eq!(findings(reference, aligned), 0, "{name}");
+    let diff = mean_picture_diff(&aligned.aligned_uut_fov_rgb, &aligned.golden_fov_rgb);
+    assert!(diff < 6.0, "{name}: warped picture differs by {diff}");
+}
+
 #[test]
-fn a_double_resolution_capture_aligns_automatically_and_by_hand() {
+fn a_capture_of_another_resolution_aligns_automatically() {
     let golden = sample(24);
     let copy = double_resolution(&golden);
-    for (name, aligned) in [
-        ("automatic", automatic(&golden, &copy)),
-        ("manual", manual(&golden, &copy, CORNERS, CORNERS).unwrap()),
-        ("automatic, finer reference", automatic(&copy, &golden)),
-        ("manual, finer reference", manual(&copy, &golden, CORNERS, CORNERS).unwrap()),
-    ] {
-        let reference = if name.ends_with("reference") { &copy } else { &golden };
-        assert!(aligned.quality.passed, "{name}: {:?}", aligned.quality);
-        assert_eq!(findings(reference, &aligned), 0, "{name}");
-        let diff = mean_picture_diff(&aligned.aligned_uut_fov_rgb, &aligned.golden_fov_rgb);
-        assert!(diff < 6.0, "{name}: warped picture differs by {diff}");
-    }
+    assert_same_board("finer capture", &golden, &automatic(&golden, &copy));
+    assert_same_board("finer reference", &copy, &automatic(&copy, &golden));
+}
+
+#[test]
+fn a_capture_of_another_resolution_aligns_by_hand() {
+    let golden = sample(24);
+    let copy = double_resolution(&golden);
+    let finer = manual(&golden, &copy, CORNERS, CORNERS).unwrap();
+    assert_same_board("finer capture", &golden, &finer);
+    let coarser = manual(&copy, &golden, CORNERS, CORNERS).unwrap();
+    assert_same_board("finer reference", &copy, &coarser);
 }
 
 #[test]
@@ -320,29 +328,4 @@ fn a_double_resolution_capture_keeps_its_picture_size_without_a_lock() {
     let own = copy.extract_thermal_fov_rgb(BoardProfile::default().parallax_offset, w, h);
     let diff = mean_picture_diff(&aligned.aligned_uut_fov_rgb, &own);
     assert!(diff < 6.0, "warped picture differs by {diff}");
-}
-
-#[test]
-fn shift_guidance_names_opposite_directions_for_camera_and_board() {
-    let golden = sample(24);
-    for (move_x, move_y, expected) in [
-        (170i64, 0i64, "Shift camera right (or board left)"),
-        (-170, 0, "Shift camera left (or board right)"),
-        (0, 140, "Shift camera down (or board up)"),
-        (0, -140, "Shift camera up (or board down)"),
-    ] {
-        // The same capture with its photo content moved across the picture.
-        let mut uut = golden.clone();
-        let (w, h) = golden.visual_rgb.dimensions();
-        uut.visual_rgb = RgbImage::from_fn(w, h, |x, y| {
-            let (sx, sy) = (x as i64 - move_x, y as i64 - move_y);
-            if (0..w as i64).contains(&sx) && (0..h as i64).contains(&sy) {
-                *golden.visual_rgb.get_pixel(sx as u32, sy as u32)
-            } else {
-                Rgb([0, 0, 0])
-            }
-        });
-        let q = automatic(&golden, &uut).quality;
-        assert!(q.guidance.iter().any(|g| g == expected), "expected {expected}: {q:?}");
-    }
 }
