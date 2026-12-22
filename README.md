@@ -4,8 +4,6 @@ A Windows app that finds faults on circuit boards by comparing thermal captures.
 
 It works offline, keeps all data on your PC, and is available in English and Russian.
 
-![An inspection with hot spots marked on the board](docs/screenshots/en/04-inspect-hot.png)
-
 ## Install
 
 Download the latest version from [Releases](https://github.com/max071985/cb-analyzer/releases/latest):
