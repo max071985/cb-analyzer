@@ -247,7 +247,7 @@ Use the floating pill bar at the bottom of the stage (or keys `1`–`5`) to swit
 *Figure 5 — Difference layer (−20 to +20 °C diverging scale) with expanded Alignment metrics (83% confidence, 49 of 53 matches, 1.18 px error).*
 
 - **Zoom & Pan:** Scroll the mouse wheel to zoom toward the cursor (up to `8×`), drag to pan, double-click or click the top-left `3.0×` chip to reset to `1×`.
-- **Alignment disclosure:** Expand **Alignment** in the right panel to inspect confidence (`83%`; not shown after **Align by hand**), inlier matches (`49 of 53`), reprojection error (`1.18 px`), scale (`1.122×`), rotation (`0.6°`), and shift (`10.0 px`).
+- **Alignment disclosure:** Expand **Alignment** in the right panel to inspect confidence (`83%`; not shown after **Align by hand**), inlier matches (`49 of 53`), reprojection error (`1.18 px`), scale (`1.122×`), rotation (`0.6°`), and shift (`10.0 px`). Its notes name what to move, for the camera or the board: *Shift camera left (or board right)*.
 - **Recent disclosure:** Expand **Recent** to review the last inspections for this board. A result that was weak or not checked is marked *weak* or *not checked*, so its finding count is not mistaken for a clean one.
 
 ![Compare split-view layer](screenshots/en/06-inspect-compare.png)
