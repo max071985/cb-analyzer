@@ -13,6 +13,7 @@ import type {
 } from "../types";
 import type { ThemeDef } from "../theme/types";
 import { rememberReferenceScale, type UvcScale } from "../captureMethods";
+import type { CaptureTarget } from "./cameraWatch";
 
 export type BusyKind = "inspect" | "reference" | "align";
 /** A failed capture, with what is needed to retry it. */
@@ -234,7 +235,7 @@ export class SessionStore {
     try {
       const p = path ?? (await api.pickOpenBundle(this.env.s.pickImport));
       if (!p) return;
-      const rec = await api.importProfileBundle(p);
+      const rec = await api.importProfileBundle(p, "replace");
       // It may have overwritten a board that has results on screen.
       this.dropResult(rec.profile.id, "front");
       this.dropResult(rec.profile.id, "back");
@@ -371,7 +372,7 @@ export class SessionStore {
    * switches calibrated video captures to Stand). `opts.scale` is the locked scale of a calibrated
    * video capture, remembered when it becomes the reference.
    */
-  inspectPath = (path: string, opts?: { mode?: AlignmentMode; scale?: UvcScale; allowPoorMatch?: boolean }) => {
+  inspectPath = (path: string, opts?: { mode?: AlignmentMode; scale?: UvcScale; allowPoorMatch?: boolean; target?: CaptureTarget }) => {
     const rec = this.current;
     if (!rec) {
       this.toast({ message: this.env.s.addBoardFirst, tone: "error" });
@@ -427,19 +428,22 @@ export class SessionStore {
     if (!rec) return;
     const id = rec.profile.id;
     const side = this.state.side;
+    const shown = this.state.results[resultKey(id, side)];
+    if (!shown) return;
     this.enqueue(id, side, "align", async () => {
-      this.fileResult(await api.runManualAlignment(id, side, uut, gold), id, side);
+      this.fileResult(await api.runManualAlignment(shown.inspection_id, id, side, uut, gold), id, side);
     });
   };
 
   exportReport = async () => {
     const rec = this.current;
     const { side } = this.state;
-    if (!rec || !this.state.results[resultKey(rec.profile.id, side)]) return;
+    const shown = rec && this.state.results[resultKey(rec.profile.id, side)];
+    if (!rec || !shown) return;
     try {
       const dir = await api.pickDirectory(this.env.s.pickReport);
       if (!dir) return;
-      const out = await api.exportHtmlReport(rec.profile.id, side, dir);
+      const out = await api.exportHtmlReport(shown.inspection_id, rec.profile.id, side, dir);
       this.toast({ message: this.env.s.reportSaved(out), tone: "ok" });
     } catch (e) {
       this.toast({ message: this.env.s.reportFailed(msg(e)), tone: "error" });

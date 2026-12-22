@@ -1,3 +1,4 @@
+import type { CaptureTarget } from "../../state/cameraWatch";
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 import { isCalibratedVideo, readReferenceScale, sameScale, type UvcScale } from "../../captureMethods";
@@ -22,7 +23,7 @@ export interface CalibratedCaptureDialogProps {
     file: string | null | undefined;
   };
   /** Receives the calibrated `.fff` and the scale it was mapped onto; omit to offer only "Save .fff…". */
-  onImportCapture?: (localPath: string, scale: UvcScale) => void | Promise<void>;
+  onImportCapture?: (localPath: string, scale: UvcScale, target?: CaptureTarget) => void | Promise<void>;
   onClose(): void;
 }
 

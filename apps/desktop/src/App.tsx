@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CameraWatchChip } from "./state/cameraWatch";
 import { hasReference, resultKey } from "./state/session";
 import { SessionProvider, useSessionState, useStore } from "./state/SessionProvider";
 import { strings } from "./state/strings";
@@ -103,7 +104,7 @@ function Shell() {
             side={st.side}
             mode={st.mode}
             onModeChange={store.setMode}
-            onImportCapture={(path) => store.inspectPath(path)}
+            onImportCapture={(path, target) => store.inspectPath(path, { target })}
             onExit={() => store.setLive(false)}
           />
         ) : (
@@ -169,6 +170,7 @@ function Chips() {
 
   return (
     <>
+      <CameraWatchChip />
       {st.watchDir && (
         <button type="button" className={styles.chip} title={`${s.watchingTitle}\n${st.watchDir}`} onClick={() => void store.stopWatch()} data-testid="chip-watch">
           <span className={styles.chipText}>{s.watching(folderName(st.watchDir))}</span>

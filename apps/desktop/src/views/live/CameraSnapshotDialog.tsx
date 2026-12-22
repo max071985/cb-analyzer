@@ -6,12 +6,13 @@ import { useStrings } from "../../useStrings";
 import { CameraStage, useCameraStream } from "./CameraStage";
 import styles from "./CameraSnapshotDialog.module.css";
 import { strings } from "./strings";
+import type { CaptureTarget } from "../../state/cameraWatch";
 import { useFlirStorage } from "./useFlirStorage";
 
 export interface CameraSnapshotDialogProps {
   defaultStem?: string;
   importActionLabel?: string;
-  onImportCapture?: (localPath: string) => void | Promise<void>;
+  onImportCapture?: (localPath: string, target?: CaptureTarget) => void | Promise<void>;
   onClose(): void;
 }
 

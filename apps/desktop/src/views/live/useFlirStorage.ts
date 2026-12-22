@@ -49,7 +49,7 @@ export function useFlirStorage({ autoImportDefault = true, onImported }: UseFlir
       return;
     }
     try {
-      const items = await api.listFlirCameraCaptures(deviceId, 24);
+      const { items } = await api.listFlirCameraCaptures(deviceId, 24);
       if (!mounted.current) return;
       setCaptures(items);
       setSelectedObjectId((prev) =>

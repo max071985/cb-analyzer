@@ -8,6 +8,7 @@ import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
 import styles from "./LiveView.module.css";
 import { strings } from "./strings";
+import type { CaptureTarget } from "../../state/cameraWatch";
 import { useFlirStorage } from "./useFlirStorage";
 import { CLIP_LIMIT, COLOUR_LIMIT, usePreflight } from "./usePreflight";
 import { useUvcCalibration } from "./useUvcCalibration";
@@ -17,7 +18,7 @@ export interface LiveViewProps {
   side: BoardSide;
   mode: AlignmentMode;
   onModeChange(m: AlignmentMode): void;
-  onImportCapture(localPath: string): void;
+  onImportCapture(localPath: string, target?: CaptureTarget): void;
   onExit(): void;
 }
 

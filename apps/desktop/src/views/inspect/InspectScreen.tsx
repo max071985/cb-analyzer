@@ -135,9 +135,9 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
     camera === "snapshot" ? (
       <CameraSnapshotDialog
         defaultStem={stem}
-        onImportCapture={(path) => {
+        onImportCapture={(path, target) => {
           setCamera(null);
-          store.inspectPath(path);
+          store.inspectPath(path, { target });
         }}
         onClose={() => setCamera(null)}
       />
@@ -146,9 +146,9 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
         defaultStem={stem}
         asReference={!hasReference(rec, side)}
         reference={{ profileId: id, side, file: side === "front" ? rec.golden_front_file : rec.golden_back_file }}
-        onImportCapture={(path, scale) => {
+        onImportCapture={(path, scale, target) => {
           setCamera(null);
-          store.inspectPath(path, { scale });
+          store.inspectPath(path, { scale, target });
         }}
         onClose={() => setCamera(null)}
       />
