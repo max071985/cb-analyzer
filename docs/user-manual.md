@@ -5,7 +5,7 @@
 > *Russian version:* [Руководство пользователя (Markdown)](user-manual.ru.md) · [Interactive HTML](user-manual.ru.html)
 
 > [!NOTE]
-> **New in the next version:** a result now says when the board was not checked or the match is weak ([section 5](#step-2-read-the-verdict--hot-faults)), results made with old board settings are marked out of date, captures that fail in a batch stay listed with **Retry**, and importing a board you already have asks first ([section 4.1](#41-choosing-importing--exporting-boards)). The front and the back can each have their own **Board area**. The app tells you at start when a newer version is out, and **Settings** can take you back to an older one.
+> **New in 0.4.0:** a result now says when the board was not checked or the match is weak ([section 5](#step-2-read-the-verdict--hot-faults)), results made with old board settings are marked out of date, captures that fail in a batch stay listed with **Retry**, and importing a board you already have asks first ([section 4.1](#41-choosing-importing--exporting-boards)). The front and the back can each have their own **Board area**. The app tells you at start when a newer version is out, and **Settings** can take you back to an older one.
 
 > [!NOTE]
 > **New in 0.3.0:** a **Home** button at the top left returns to the capture screen from anywhere ([section 3](#3-workspace-overview--quick-start)), and a **poor-match warning** stops a capture of the wrong side or the wrong board from being compared silently ([section 8.3](#poor-match-warning)).
