@@ -47,11 +47,18 @@ describe("pixelChecked", () => {
     expect(at(4, 4)).toBe(false);
     expect(at(4, 4, 1, 1, "back")).toBe(true);
   });
+
+  it("goes by the middle of the pixel, as the analysis does", () => {
+    const half = { ...profile, board_roi: { x: 0.24, y: 0.24, w: 0.5, h: 0.5 }, exclusion_zones: [] };
+    const inside = (x: number, y: number) => pixelChecked(x, y, 10, 10, 1, 1, half, "front");
+    // its corner is outside the area, its middle inside; at the far edge the other way round
+    expect([inside(2, 2), inside(7, 7)]).toEqual([true, false]);
+  });
 });
 
 describe("settings", () => {
   const p = blankProfile();
-  it("reports only what the editor does not show", () => {
+  it("reports only the advanced limits that differ from a new board", () => {
     expect(hiddenSettings(p)).toEqual([]);
     expect(
       hiddenSettings({ ...p, emissivity_override: 0.5, thresholds: { ...p.thresholds, hot_rel_delta_c: 9, max_temp_alarm_c: 500 } }),

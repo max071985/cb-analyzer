@@ -229,6 +229,34 @@ describe("retrying", () => {
     store.inspectPath("ref.fff", { scale: scale as never });
     await flush();
     expect(store.state.errors[key]).toMatchObject({ kind: "reference", scale });
+    const seen = vi.spyOn(store, "inspectPath");
+    store.retryCapture("a", "front");
+    await flush();
+    expect(seen).toHaveBeenCalledWith("ref.fff", { mode: "handheld", scale });
+    expect(m.uploadGoldenFromPath).toHaveBeenCalledTimes(2);
+    expect(store.state.errors[key]).toBeUndefined();
+  });
+
+  it("never turns the capture on the error screen into the reference", async () => {
+    store.inspectPath("bad.jpg");
+    await flush();
+    boards = noFront();
+    await store.refreshBoards();
+    store.retryCapture("a", "front");
+    await flush();
+    expect(m.uploadGoldenFromPath).not.toHaveBeenCalled();
+    expect(toasts.at(-1)?.message).toBe(strings.en.noReferenceNow);
+  });
+
+  it("inspects a capture queued behind the one that became the reference", async () => {
+    boards = noFront();
+    await store.refreshBoards();
+    m.uploadGoldenFromPath.mockResolvedValue({ record: board("a") });
+    store.inspectPath("first.jpg");
+    store.inspectPath("second.jpg");
+    await flush();
+    expect(m.uploadGoldenFromPath.mock.calls.map((c) => c[2])).toEqual(["first.jpg"]);
+    expect(m.runInspectionFromPath.mock.calls.map((c) => c[3])).toEqual(["second.jpg"]);
   });
 
   it("forgets the error once a late reference upload has landed", async () => {

@@ -58,10 +58,10 @@ const fmt = (n: number, digits: number) => n.toFixed(digits).replace("-", MINUS)
 function headline(line: string, s: Strings, locale: Locale): string {
   if (/^Move closer/.test(line)) return s.closer;
   if (/^Move farther/.test(line)) return s.farther;
-  if (line === "Shift board/camera left") return s.left;
-  if (line === "Shift board/camera right") return s.right;
-  if (line === "Shift board/camera up") return s.up;
-  if (line === "Shift board/camera down") return s.down;
+  if (line.startsWith("Shift camera left")) return s.left;
+  if (line.startsWith("Shift camera right")) return s.right;
+  if (line.startsWith("Shift camera up")) return s.up;
+  if (line.startsWith("Shift camera down")) return s.down;
   const rot = line.match(/^Rotate board by (-?[\d.]+)/);
   if (rot) {
     const deg = fmt(Number(rot[1]), 1);

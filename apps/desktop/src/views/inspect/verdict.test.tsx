@@ -74,6 +74,8 @@ describe("verdict panel", () => {
     expect(html).toContain('data-verdict="not_checked"');
     expect(html).toContain(en.notCheckedBody);
     expect(html).not.toContain(en.noSuspects);
+    // flagged like a weak result, not a plain heading
+    expect(html).toMatch(/data-verdict="not_checked"><svg/);
   });
 
   it("limits 'nothing found' to the checked area", () => {

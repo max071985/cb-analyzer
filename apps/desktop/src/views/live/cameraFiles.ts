@@ -111,6 +111,6 @@ export async function importFresh(
     if (!chosen) return null;
     path = chosen;
   }
-  const res = await client.importFlirCameraCapture(deviceId, item.object_id, item.file_name, path);
+  const res = await client.importFlirCameraCapture(deviceId, item.object_id, item.file_name, path, item);
   return { kind: "imported", item, res };
 }

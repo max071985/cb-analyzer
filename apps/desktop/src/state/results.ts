@@ -67,13 +67,13 @@ export type HiddenSetting =
   | "spatial_tolerance_px"
   | "emissivity_override";
 
-/** Settings the board editor does not show, where they differ from a new board's. */
+/** Settings the board editor keeps under "Advanced limits", where they differ from a new board's. */
 export function hiddenSettings(p: BoardProfile): { key: HiddenSetting; value: number }[] {
   const def = blankProfile().thresholds;
   const out: { key: HiddenSetting; value: number }[] = (
     ["min_blob_pixels", "hot_abs_delta_c", "cold_abs_delta_c", "max_temp_alarm_c", "spatial_tolerance_px"] as const
   )
-    .filter((k) => p.thresholds[k] !== def[k])
+    .filter((k) => Math.abs(p.thresholds[k] - def[k]) > 1e-4)
     .map((key) => ({ key, value: p.thresholds[key] }));
   if (p.emissivity_override != null) out.push({ key: "emissivity_override", value: p.emissivity_override });
   return out;

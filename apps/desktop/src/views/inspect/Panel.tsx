@@ -234,7 +234,7 @@ export function Panel(p: PanelProps) {
         )}
 
         <div className={styles.disclosures}>
-          <Disclosure title={s.alignment} value={`${Math.round(report.alignment.confidence_score)}%`}>
+          <Disclosure title={s.alignment} value={report.alignment.method === "manual" ? "" : `${Math.round(report.alignment.confidence_score)}%`}>
             <dl className={styles.facts}>
               <dt>{s.matches}</dt>
               <dd>{s.matchesOf(report.alignment.inliers, report.alignment.raw_matches)}</dd>
