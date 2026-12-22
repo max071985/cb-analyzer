@@ -4,16 +4,21 @@ import type { ShellStrings } from "./strings";
 import type { ToastInput } from "../ui";
 import type {
   AlignmentMode,
+  BoardProfile,
   BoardSide,
+  BundlePreview,
+  ImportPolicy,
   InspectionPayload,
   InspectionRecord,
   ProfileRecord,
   ThroughBoardMatch,
   WatchFolderSummary,
+  WatchStoppedEvent,
 } from "../types";
 import type { ThemeDef } from "../theme/types";
 import { rememberReferenceScale, type UvcScale } from "../captureMethods";
 import type { CaptureTarget } from "./cameraWatch";
+import { affectsAnalysis, fileName, hiddenSettings, samePath } from "./results";
 
 export type BusyKind = "inspect" | "reference" | "align";
 /** A failed capture, with what is needed to retry it. */
@@ -25,7 +30,42 @@ export interface CaptureError {
   mode?: AlignmentMode;
   /** Aim was open when the capture came in; going back reopens it. */
   fromLive?: boolean;
+  /** Locked scale of a calibrated-video capture, so a retry can remember it too. */
+  scale?: UvcScale;
+  /** The inspection never answered. */
+  timedOut?: boolean;
 }
+/** A capture from a batch or a watched folder that failed while others went on. */
+export interface FailedCapture {
+  id: number;
+  path: string;
+  message: string;
+  kind: BusyKind;
+  mode?: AlignmentMode;
+  scale?: UvcScale;
+}
+/** What a result came from, so it can be inspected again and read with the settings it used. */
+export interface ResultOrigin {
+  path: string;
+  mode: AlignmentMode;
+  allowPoorMatch: boolean;
+  profile: BoardProfile;
+}
+/** The result an action was asked for; it must not be redirected to a later one. */
+export interface ShownResult {
+  boardId: string;
+  side: BoardSide;
+  inspectionId: string;
+}
+/** A question or notice about an imported board that waits for an answer. */
+export interface ImportAsk {
+  kind: "conflict" | "hidden";
+  preview: BundlePreview;
+  answer: (policy: ImportPolicy | null) => void;
+}
+
+/** After this the queue moves on, so one hung command cannot block every later inspection. */
+export const RUN_TIMEOUT_MS = 180_000;
 export type DragKind = "capture" | "reference" | "board" | "theme" | "unsupported";
 
 export const resultKey = (profileId: string, side: BoardSide) => `${profileId}|${side}`;
@@ -47,6 +87,11 @@ export interface SessionState {
   results: Record<string, InspectionPayload>;
   pending: Record<string, { count: number; kind: BusyKind }>;
   errors: Record<string, CaptureError>;
+  failures: Record<string, FailedCapture[]>;
+  origins: Record<string, ResultOrigin>;
+  /** Results made with board settings that have changed since. */
+  stale: Record<string, boolean>;
+  importAsk: ImportAsk | null;
   /** Through-board matches per board id. */
   through: Record<string, ThroughBoardMatch[]>;
   history: Record<string, InspectionRecord[]>;
@@ -66,6 +111,10 @@ const INITIAL: SessionState = {
   results: {},
   pending: {},
   errors: {},
+  failures: {},
+  origins: {},
+  stale: {},
+  importAsk: null,
   through: {},
   history: {},
   watchDir: null,
@@ -111,6 +160,10 @@ export class SessionStore {
   private warmTimer: ReturnType<typeof setTimeout> | undefined;
   private initToken = 0;
   private fileInterceptor: ((path: string) => void) | null = null;
+  private importChain: Promise<void> = Promise.resolve();
+  /** Captures queued for a key since it was last idle: how many, and how they ended. */
+  private bursts = new Map<string, { total: number; ok: number }>();
+  private nextFailure = 1;
 
   setFileInterceptor = (fn: ((path: string) => void) | null) => {
     this.fileInterceptor = fn;
@@ -151,6 +204,11 @@ export class SessionStore {
   /** Reloads the list; keeps the selection unless `prefer` is given. */
   refreshBoards = async (prefer?: string) => {
     const list = await api.listProfiles();
+    // settings may have changed behind the screen, e.g. by an import that then failed
+    for (const b of list) {
+      const old = this.state.boards.find((x) => x.profile.id === b.profile.id);
+      if (old) this.markStale(old.profile, b.profile);
+    }
     const st = this.state;
     let id = prefer && list.some((b) => b.profile.id === prefer) ? prefer : null;
     if (!id && st.boardId && list.some((b) => b.profile.id === st.boardId)) id = st.boardId;
@@ -194,13 +252,33 @@ export class SessionStore {
   setLive = (live: boolean) => this.set({ live: live && hasReference(this.current, this.state.side) });
 
   boardSaved = (rec: ProfileRecord) => {
-    const exists = this.state.boards.some((b) => b.profile.id === rec.profile.id);
+    const old = this.state.boards.find((b) => b.profile.id === rec.profile.id);
+    const exists = !!old;
+    if (old) this.markStale(old.profile, rec.profile);
     this.set((s) => ({
       boards: exists ? s.boards.map((b) => (b.profile.id === rec.profile.id ? rec : b)) : [...s.boards, rec],
     }));
     if (!exists || this.state.boardId === null) this.selectBoard(rec.profile.id);
     else if (this.state.boardId === rec.profile.id) this.set({ mode: rec.profile.alignment_mode });
   };
+
+  /** Results made with other settings stay on screen, marked; they are never silently kept. */
+  private markStale(before: BoardProfile, after: BoardProfile) {
+    const id = after.id;
+    const stale = { ...this.state.stale };
+    let changed = false;
+    for (const side of ["front", "back"] as const) {
+      const k = resultKey(id, side);
+      if (!this.state.results[k]) continue;
+      if (affectsAnalysis(this.state.origins[k]?.profile ?? before, after)) {
+        stale[k] = true;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    const { [id]: _t, ...through } = this.state.through;
+    this.set({ stale, through });
+  }
 
   boardDeleted = (id: string) => {
     const drop = <T,>(o: Record<string, T>, byPrefix: boolean) =>
@@ -211,6 +289,9 @@ export class SessionStore {
       results: drop(s.results, true),
       pending: drop(s.pending, true),
       errors: drop(s.errors, true),
+      failures: drop(s.failures, true),
+      origins: drop(s.origins, true),
+      stale: drop(s.stale, true),
       through: drop(s.through, false),
       history: drop(s.history, false),
     }));
@@ -227,24 +308,77 @@ export class SessionStore {
     const k = resultKey(id, side);
     const { [k]: _r, ...results } = this.state.results;
     const { [k]: _e, ...errors } = this.state.errors;
+    const { [k]: _o, ...origins } = this.state.origins;
+    const { [k]: _s, ...stale } = this.state.stale;
     const { [id]: _t, ...through } = this.state.through;
-    this.set({ results, errors, through });
+    this.set({ results, errors, origins, stale, through });
   }
 
-  importBoard = async (path?: string) => {
+  /** Bundles are handled one after another: each may need an answer. */
+  importBoard = (path?: string): Promise<void> => {
+    const run = this.importChain.then(() => this.importOne(path));
+    this.importChain = run.catch(() => {});
+    return run;
+  };
+
+  private askImport(kind: ImportAsk["kind"], preview: BundlePreview): Promise<ImportPolicy | null> {
+    return new Promise((resolve) => {
+      this.set({
+        importAsk: {
+          kind,
+          preview,
+          answer: (policy) => {
+            this.set({ importAsk: null });
+            resolve(policy);
+          },
+        },
+      });
+    });
+  }
+
+  private async importOne(path?: string) {
+    let touched = false;
     try {
       const p = path ?? (await api.pickOpenBundle(this.env.s.pickImport));
       if (!p) return;
-      const rec = await api.importProfileBundle(p, "replace");
-      // It may have overwritten a board that has results on screen.
-      this.dropResult(rec.profile.id, "front");
-      this.dropResult(rec.profile.id, "back");
-      await this.refreshBoards(rec.profile.id);
+      touched = true;
+      const preview = await api.previewProfileBundle(p);
+      let policy: ImportPolicy = "create_only";
+      if (preview.existing) {
+        const choice = await this.askImport("conflict", preview);
+        if (!choice) return;
+        policy = choice;
+      }
+      const rec = await api.importProfileBundle(p, policy);
+      const id = rec.profile.id;
+      if (policy === "replace") {
+        this.dropResult(id, "front");
+        this.dropResult(id, "back");
+      }
+      touched = false;
+      await this.refreshAfterImport(id);
+      // Importing over the selected board does not reselect it, so take its mode here.
+      if (this.state.boardId === id) this.set({ mode: rec.profile.alignment_mode, live: false });
       this.toast({ message: this.env.s.imported(rec.profile.name), tone: "ok" });
+      // A replaced board's unusual settings were listed in the question.
+      if (!preview.existing && hiddenSettings(rec.profile).length) {
+        await this.askImport("hidden", { ...preview, profile: rec.profile });
+      }
     } catch (e) {
       this.toast({ message: this.env.s.importFailed(msg(e)), tone: "error" });
+    } finally {
+      // A failed import may still have changed something.
+      if (touched) await this.refreshAfterImport();
     }
-  };
+  }
+
+  private async refreshAfterImport(prefer?: string) {
+    try {
+      await this.refreshBoards(prefer);
+    } catch (e) {
+      this.toast({ message: this.env.s.loadFailed(msg(e)), tone: "error" });
+    }
+  }
 
   exportBoard = async (id: string) => {
     const rec = this.state.boards.find((b) => b.profile.id === id);
@@ -265,18 +399,33 @@ export class SessionStore {
     id: string,
     side: BoardSide,
     kind: BusyKind,
-    run: () => Promise<void>,
-    ctx?: { path: string; mode: AlignmentMode; fromLive?: boolean },
+    run: (alive: () => boolean) => Promise<void>,
+    ctx?: { path: string; mode: AlignmentMode; scale?: UvcScale; fromLive?: boolean; unattended?: boolean },
   ) {
     const key = resultKey(id, side);
+    // Nobody may have read the last error when a capture arrives by itself: keep it listed.
+    const earlier = this.state.errors[key];
+    if (ctx?.unattended && earlier) this.addFailure(key, earlier);
     const { [key]: _e, ...errors } = this.state.errors;
+    if (!this.state.pending[key]) this.bursts.set(key, { total: 0, ok: 0 });
+    if (kind !== "align") this.bursts.get(key)!.total++;
     this.set((s) => ({
       errors,
       pending: { ...s.pending, [key]: { count: (s.pending[key]?.count ?? 0) + 1, kind } },
     }));
     this.chain = this.chain.then(async () => {
+      let expired = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await run();
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            expired = true;
+            reject(new Error(this.env.s.timedOut));
+          }, RUN_TIMEOUT_MS);
+        });
+        await Promise.race([run(() => !expired), timeout]);
+        const burst = this.bursts.get(key);
+        if (burst && kind !== "align") burst.ok++;
       } catch (e) {
         if (this.state.boards.some((b) => b.profile.id === id)) {
           const message = msg(e);
@@ -285,19 +434,60 @@ export class SessionStore {
             // a failed hand alignment must not wipe the result on screen
             this.toast({ message: this.env.s.manualFailed(message), tone: "error" });
           } else {
-            this.set((s) => ({ errors: { ...s.errors, [key]: { kind, message, path: ctx?.path, mode: ctx?.mode, fromLive: ctx?.fromLive } } }));
+            const error: CaptureError = { kind, message, path: ctx?.path, mode: ctx?.mode, fromLive: ctx?.fromLive, scale: ctx?.scale, timedOut: expired };
+            if ((this.bursts.get(key)?.total ?? 0) > 1) this.addFailure(key, error);
+            this.set((s) => ({ errors: { ...s.errors, [key]: error } }));
           }
         }
       } finally {
+        clearTimeout(timer);
         this.set((s) => {
           const cur = s.pending[key];
           if (!cur) return {};
           const { [key]: _x, ...rest } = s.pending;
           return { pending: cur.count > 1 ? { ...rest, [key]: { ...cur, count: cur.count - 1 } } : rest };
         });
+        if (!this.state.pending[key]) this.endBurst(key);
       }
     });
   }
+
+  /** A batch with at least one good capture shows that result; the rest stay in the notice. */
+  private endBurst(key: string) {
+    const burst = this.bursts.get(key);
+    this.bursts.delete(key);
+    if (!burst || burst.total < 2 || !burst.ok || !this.state.errors[key]) return;
+    const { [key]: _e, ...errors } = this.state.errors;
+    this.set({ errors });
+  }
+
+  private addFailure(key: string, err: CaptureError) {
+    if (!err.path || err.kind === "align") return;
+    const entry = { id: this.nextFailure++, path: err.path, message: err.message, kind: err.kind, mode: err.mode, scale: err.scale };
+    this.set((s) => ({
+      failures: { ...s.failures, [key]: [...(s.failures[key] ?? []).filter((f) => f.path !== entry.path), entry] },
+    }));
+  }
+
+  private removeFailure(key: string, path: string) {
+    const list = this.state.failures[key];
+    if (!list?.some((f) => f.path === path)) return;
+    this.set((s) => ({ failures: { ...s.failures, [key]: list.filter((f) => f.path !== path) } }));
+  }
+
+  dismissFailures = (id: string, side: BoardSide) => {
+    const { [resultKey(id, side)]: _f, ...failures } = this.state.failures;
+    this.set({ failures });
+  };
+
+  retryFailure = (id: string, side: BoardSide, failureId: number) => {
+    const key = resultKey(id, side);
+    const f = this.state.failures[key]?.find((x) => x.id === failureId);
+    if (!f) return;
+    if (!this.canRetry(f.kind, id, side)) return;
+    this.removeFailure(key, f.path);
+    this.inspectPath(f.path, { mode: f.mode, scale: f.scale, target: { boardId: id, side } });
+  };
 
   /** Back to the start screen for the current board and side: leaves Aim and clears the result
    *  or error on screen (past inspections stay in the history). */
@@ -329,7 +519,7 @@ export class SessionStore {
     this.inspectPath(err.path, { mode: err.mode, allowPoorMatch: true });
   };
 
-  private fileResult(res: InspectionPayload, fallbackId: string, fallbackSide: BoardSide) {
+  private fileResult(res: InspectionPayload, fallbackId: string, fallbackSide: BoardSide, origin?: ResultOrigin) {
     const id = res.report.profile_id || fallbackId;
     const side = res.report.side || fallbackSide;
     // The board may have been deleted while this ran.
@@ -337,20 +527,27 @@ export class SessionStore {
     const key = resultKey(id, side);
     const { [id]: _t, ...through } = this.state.through;
     const { [key]: _e, ...errors } = this.state.errors;
+    // The settings may have been saved while this ran.
+    const now = this.state.boards.find((b) => b.profile.id === id)!.profile;
+    const stale = !!origin && affectsAnalysis(origin.profile, now);
     this.set((s) => ({
       results: { ...s.results, [key]: res },
+      origins: origin ? { ...s.origins, [key]: origin } : s.origins,
+      stale: { ...s.stale, [key]: stale },
       errors,
       through,
     }));
+    if (origin) this.removeFailure(key, origin.path);
     void this.loadHistory(id);
     const other = this.state.results[resultKey(id, otherSide(side))];
-    if (!other) return;
+    if (!other || stale || this.state.stale[resultKey(id, otherSide(side))]) return;
     const [front, back] = side === "front" ? [res, other] : [other, res];
     api
       .correlateSides(front.report, back.report)
       .then((m) => {
         const r = this.state.results;
-        if (r[key] === res && r[resultKey(id, otherSide(side))] === other) {
+        const st = this.state.stale;
+        if (r[key] === res && r[resultKey(id, otherSide(side))] === other && !st[key] && !st[resultKey(id, otherSide(side))]) {
           this.set((s) => ({ through: { ...s.through, [id]: m } }));
         }
       })
@@ -370,38 +567,82 @@ export class SessionStore {
    * Inspects `path`, or makes it the reference when the side has none. `opts.mode` overrides the
    * session's camera mode for this one capture (used by "Retry in Stand mode"; the backend itself
    * switches calibrated video captures to Stand). `opts.scale` is the locked scale of a calibrated
-   * video capture, remembered when it becomes the reference.
+   * video capture, remembered when it becomes the reference. `opts.target` is the board and side
+   * the capture was taken for, which may no longer be the ones on screen.
    */
-  inspectPath = (path: string, opts?: { mode?: AlignmentMode; scale?: UvcScale; allowPoorMatch?: boolean; target?: CaptureTarget }) => {
-    const rec = this.current;
+  inspectPath = (
+    path: string,
+    opts?: { mode?: AlignmentMode; scale?: UvcScale; allowPoorMatch?: boolean; target?: CaptureTarget; unattended?: boolean },
+  ) => {
+    const target = opts?.target;
+    const rec = target ? (this.state.boards.find((b) => b.profile.id === target.boardId) ?? null) : this.current;
     if (!rec) {
-      this.toast({ message: this.env.s.addBoardFirst, tone: "error" });
+      this.toast({ message: target ? this.env.s.targetDeleted(fileName(path)) : this.env.s.addBoardFirst, tone: "error" });
       return;
     }
-    const side = this.state.side;
-    const mode = opts?.mode ?? this.state.mode;
+    const side = target?.side ?? this.state.side;
     const id = rec.profile.id;
-    const fromLive = this.state.live;
+    const onScreen = id === this.state.boardId && side === this.state.side;
+    const mode = opts?.mode ?? (id === this.state.boardId ? this.state.mode : rec.profile.alignment_mode);
+    const fromLive = onScreen && this.state.live;
     if (fromLive) this.set({ live: false });
-    const inspect = async () =>
-      this.fileResult(await api.runInspectionFromPath(id, side, mode, path, opts?.allowPoorMatch), id, side);
-    const ctx = { path, mode, fromLive };
-    if (hasReference(rec, side)) {
+    const allowPoorMatch = !!opts?.allowPoorMatch;
+    const inspect = async (alive: () => boolean) => {
+      // the settings this run is about to use
+      const profile = (this.state.boards.find((b) => b.profile.id === id) ?? rec).profile;
+      const res = await api.runInspectionFromPath(id, side, mode, path, opts?.allowPoorMatch);
+      if (alive()) this.fileResult(res, id, side, { path, mode, allowPoorMatch, profile });
+    };
+    const ctx = { path, mode, scale: opts?.scale, fromLive, unattended: !!(target || opts?.unattended) };
+    const asReference = !hasReference(rec, side);
+    if (!onScreen) {
+      const sideName = side === "front" ? this.env.s.sideFront : this.env.s.sideBack;
+      const filed = asReference ? this.env.s.filedAsReference : this.env.s.filed;
+      this.toast({
+        message: filed(rec.profile.name, sideName),
+        tone: "info",
+        action: {
+          label: this.env.s.goThere,
+          onClick: () => {
+            if (this.state.boardId !== id) this.selectBoard(id);
+            this.setSide(side);
+          },
+        },
+      });
+    }
+    if (!asReference) {
       this.enqueue(id, side, "inspect", inspect, ctx);
       return;
     }
-    this.enqueue(id, side, "reference", async () => {
-      // An earlier file in the queue may have become the reference: never overwrite it.
-      if (hasReference(this.state.boards.find((b) => b.profile.id === id), side)) return this.enqueue(id, side, "inspect", inspect, ctx);
-      const g = await api.uploadGoldenFromPath(id, side, path);
-      if (opts?.scale) {
-        const refFile = side === "front" ? g.record.golden_front_file : g.record.golden_back_file;
-        rememberReferenceScale(id, side, refFile, opts.scale);
-      }
-      this.dropResult(id, side);
-      this.set((s) => ({ boards: s.boards.map((b) => (b.profile.id === id ? g.record : b)) }));
-      this.toast({ message: this.env.s.referenceSaved(side === "front" ? this.env.s.sideFront : this.env.s.sideBack), tone: "ok" });
-    });
+    this.enqueue(
+      id,
+      side,
+      "reference",
+      async (alive) => {
+        // An earlier file in the queue may have become the reference: never overwrite it.
+        if (hasReference(this.state.boards.find((b) => b.profile.id === id), side)) return inspect(alive);
+        const g = await api.uploadGoldenFromPath(id, side, path);
+        if (opts?.scale) {
+          const refFile = side === "front" ? g.record.golden_front_file : g.record.golden_back_file;
+          rememberReferenceScale(id, side, refFile, opts.scale);
+        }
+        if (!alive()) {
+          // Too late to report, but the reference did change: nothing made with the old one may
+          // stay, and retrying this file would now compare it with itself.
+          const later = this.state.errors[resultKey(id, side)];
+          this.dropResult(id, side);
+          this.removeFailure(resultKey(id, side), path);
+          if (later && later.path !== path) this.set((s) => ({ errors: { ...s.errors, [resultKey(id, side)]: later } }));
+          void this.refreshBoards().catch(() => {});
+          return;
+        }
+        this.dropResult(id, side);
+        this.removeFailure(resultKey(id, side), path);
+        this.set((s) => ({ boards: s.boards.map((b) => (b.profile.id === id ? g.record : b)) }));
+        this.toast({ message: this.env.s.referenceSaved(side === "front" ? this.env.s.sideFront : this.env.s.sideBack), tone: "ok" });
+      },
+      ctx,
+    );
   };
 
   /** Runs the capture that just failed to align again, in Stand mode. */
@@ -409,6 +650,33 @@ export class SessionStore {
     const err = this.state.errors[resultKey(id, side)];
     if (!err?.path || this.state.boardId !== id || this.state.side !== side) return;
     this.inspectPath(err.path, { mode: "fixed" });
+  };
+
+  /** Runs the capture that just failed once more, the same way. */
+  retryCapture = (id: string, side: BoardSide) => {
+    const err = this.state.errors[resultKey(id, side)];
+    if (!err?.path || this.state.boardId !== id || this.state.side !== side) return;
+    if (!this.canRetry(err.kind, id, side)) return;
+    this.inspectPath(err.path, { mode: err.mode, scale: err.scale });
+  };
+
+  /** An inspection must not turn into a new reference because the old one went away. */
+  private canRetry(kind: BusyKind, id: string, side: BoardSide): boolean {
+    if (kind !== "inspect" || hasReference(this.state.boards.find((b) => b.profile.id === id), side)) return true;
+    this.toast({ message: this.env.s.noReferenceNow, tone: "error" });
+    return false;
+  }
+
+  /** Inspects the file behind an out-of-date result again, with the current settings. */
+  reinspect = (id: string, side: BoardSide) => {
+    const key = resultKey(id, side);
+    const origin = this.state.origins[key];
+    if (!origin || this.state.pending[key]) return;
+    if (!hasReference(this.state.boards.find((b) => b.profile.id === id), side)) {
+      this.toast({ message: this.env.s.noReferenceNow, tone: "error" });
+      return;
+    }
+    this.inspectPath(origin.path, { mode: origin.mode, allowPoorMatch: origin.allowPoorMatch, target: { boardId: id, side } });
   };
 
   chooseCapture = async () => {
@@ -423,28 +691,44 @@ export class SessionStore {
     }
   };
 
-  runManual = (uut: [number, number][], gold: [number, number][]) => {
-    const rec = this.current;
-    if (!rec) return;
-    const id = rec.profile.id;
-    const side = this.state.side;
-    const shown = this.state.results[resultKey(id, side)];
-    if (!shown) return;
-    this.enqueue(id, side, "align", async () => {
-      this.fileResult(await api.runManualAlignment(shown.inspection_id, id, side, uut, gold), id, side);
+  /** Corners apply to the result they were marked on, or to nothing. */
+  runManual = (shown: ShownResult, uut: [number, number][], gold: [number, number][]) => {
+    const { boardId: id, side, inspectionId } = shown;
+    const key = resultKey(id, side);
+    const same = () => this.state.results[key]?.inspection_id === inspectionId && !this.state.stale[key];
+    if (!same()) {
+      this.toast({ message: this.env.s.manualReplaced, tone: "error" });
+      return;
+    }
+    this.enqueue(id, side, "align", async (alive) => {
+      // a capture queued earlier may have replaced it meanwhile
+      if (!same()) {
+        this.toast({ message: this.env.s.manualReplaced, tone: "error" });
+        return;
+      }
+      const origin = this.state.origins[key];
+      const res = await api.runManualAlignment(inspectionId, id, side, uut, gold);
+      if (alive()) this.fileResult(res, id, side, origin);
     });
   };
 
   exportReport = async () => {
     const rec = this.current;
     const { side } = this.state;
-    const shown = rec && this.state.results[resultKey(rec.profile.id, side)];
-    if (!rec || !shown) return;
+    if (!rec) return;
+    const key = resultKey(rec.profile.id, side);
+    const shown = this.state.results[key];
+    if (!shown || this.state.stale[key]) return;
+    const current = () => this.state.results[key]?.inspection_id === shown.inspection_id && !this.state.stale[key];
     try {
       const dir = await api.pickDirectory(this.env.s.pickReport);
       if (!dir) return;
-      const out = await api.exportHtmlReport(shown.inspection_id, rec.profile.id, side, dir);
-      this.toast({ message: this.env.s.reportSaved(out), tone: "ok" });
+      try {
+        const out = await api.exportHtmlReport(shown.inspection_id, rec.profile.id, side, dir);
+        this.toast({ message: this.env.s.reportSaved(out), tone: "ok" });
+      } catch (e) {
+        this.toast({ message: current() ? this.env.s.reportFailed(msg(e)) : this.env.s.reportGone, tone: "error" });
+      }
     } catch (e) {
       this.toast({ message: this.env.s.reportFailed(msg(e)), tone: "error" });
     }
@@ -503,6 +787,18 @@ export class SessionStore {
     this.set({ watchDir: null });
   };
 
+  /** `flir-watch-stopped`: the screen must not go on saying "Watching". */
+  onWatchStopped = (ev: WatchStoppedEvent) => {
+    const dir = this.state.watchDir;
+    if (!dir || !samePath(dir, ev.path)) return;
+    this.set({ watchDir: null });
+    this.toast({
+      tone: "error",
+      message: this.env.s.watchStopped(folderTail(dir), ev.message),
+      action: { label: this.env.s.watchAgain, onClick: () => void this.startWatch(dir) },
+    });
+  };
+
   /** `flir-file-detected`: the backend emits once per finished file. */
   onFileDetected = (path: string | null | undefined) => {
     if (!path) return;
@@ -517,7 +813,7 @@ export class SessionStore {
       this.toast({ message: this.env.s.watchSkipped(side === "front" ? this.env.s.sideFront : this.env.s.sideBack), tone: "info" });
       return;
     }
-    this.inspectPath(path);
+    this.inspectPath(path, { unattended: true });
   };
 
   // ---- warm-up (deadline based) ----------------------------------------------------------

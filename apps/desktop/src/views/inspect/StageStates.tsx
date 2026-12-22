@@ -151,6 +151,9 @@ export interface ErrorStateProps {
   /** Specific steps for this failure; `id: "other"` falls back to the general hint. */
   guide: CaptureGuide;
   onChoose: () => void;
+  /** Present when the same file can simply be run again. */
+  onRetry?: () => void;
+  timedOut?: boolean;
   /** Present when an earlier result can be shown again. */
   onBack?: () => void;
   /** Present when the same file can be run again in Stand mode. */
@@ -161,9 +164,11 @@ export interface ErrorStateProps {
   onCalibrated?: () => void;
 }
 
-export function ErrorState({ kind, message, guide, onChoose, onBack, onRetryStand, onOpenCamera, onCalibrated }: ErrorStateProps) {
+export function ErrorState({ kind, message, guide, onChoose, onRetry, timedOut, onBack, onRetryStand, onOpenCamera, onCalibrated }: ErrorStateProps) {
   const s = useStrings(strings);
   const specific = guide.id !== "other";
+  // advice about the file does not fit when the file was not the problem
+  const fileHint = !timedOut && !/\bchanged\b/i.test(message);
   return (
     <div className={styles.state} role="alert" data-testid="state-error" data-guide={guide.id}>
       <h2 className={styles.title}>{specific ? guide.title : kind === "reference" ? s.errReference : s.errInspect}</h2>
@@ -179,18 +184,16 @@ export function ErrorState({ kind, message, guide, onChoose, onBack, onRetryStan
       ) : (
         <>
           <p className={styles.detail}>{message}</p>
-          <p className={styles.body}>{s.errHint}</p>
+          {fileHint && <p className={styles.body}>{s.errHint}</p>}
         </>
       )}
       <div className={styles.actions}>
-        {guide.retryStand && onRetryStand && (
-          <Button variant="primary" onClick={onRetryStand}>
-            {s.retryStand}
-          </Button>
-        )}
-        <Button variant={guide.retryStand && onRetryStand ? "secondary" : "primary"} onClick={onChoose}>
+        {/* choosing another capture comes first: forcing a poor one through is how faults get missed */}
+        <Button variant="primary" onClick={onChoose}>
           {s.chooseAnother}
         </Button>
+        {onRetry && <Button onClick={onRetry}>{s.retry}</Button>}
+        {guide.retryStand && onRetryStand && <Button onClick={onRetryStand}>{s.retryStand}</Button>}
         {onBack && <Button onClick={onBack}>{s.lastResult}</Button>}
       </div>
       {(onOpenCamera || onCalibrated) && (

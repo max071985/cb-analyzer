@@ -2,10 +2,11 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { isCalibratedVideo } from "../../captureMethods";
 import { formatAnomalyHints, formatGuidance, useI18n } from "../../i18n";
 import { strings as shellStrings } from "../../state/strings";
+import { clippedPct, partlyChecked, verdictOf } from "../../state/results";
 import { Button, Icon, Menu, MenuItem, Popover } from "../../ui";
 import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
-import type { AlignmentMode, BoardSide, InspectionPayload, InspectionRecord, ThermalAnomaly, ThroughBoardMatch } from "../../types";
+import type { AlignmentMode, AnalysisNotice, BoardSide, InspectionPayload, InspectionRecord, ThermalAnomaly, ThroughBoardMatch } from "../../types";
 import { useFmt } from "./format";
 import { strings } from "./strings";
 import styles from "./Panel.module.css";
@@ -28,6 +29,9 @@ export interface PanelProps {
   otherSide: { side: BoardSide; pending: boolean } | null;
   onNext: () => void;
   onAlign: () => void;
+  /** Board settings changed since this inspection. */
+  stale: boolean;
+  onReinspect?: () => void;
   onExport: () => void;
   onSaveSnapshot: () => void;
   onOpenCamera: () => void;
@@ -46,17 +50,44 @@ export function Panel(p: PanelProps) {
   const { locale } = useI18n();
   const fmt = useFmt();
   const { report } = p.payload;
-  const weak = !report.alignment.passed;
+  const verdict = verdictOf(report);
+  const weak = verdict === "weak";
+  const notChecked = verdict === "not_checked";
+  const unreliable = weak || notChecked;
+  const misaligned = !report.alignment.passed;
   const n = report.anomalies.length;
   const median = report.stats.raw_delta_median_c;
   const shift = report.stats.global_shift_warning;
-  const coverageWarn = report.stats.roi_coverage_warning;
-  const totalRoi = report.stats.total_roi_pixels ?? 0;
-  const missingPct =
-    coverageWarn && totalRoi > 0
-      ? Math.min(100, Math.max(1, Math.round(((totalRoi - report.stats.valid_roi_pixels) / totalRoi) * 100)))
-      : null;
-  const guidance = formatGuidance(report.alignment.guidance, locale);
+  const missingPct = clippedPct(report);
+  const notices = report.notices ?? [];
+  // "thermal alignment applied" would read as if the board had been confirmed
+  const lines = report.alignment.guidance.filter(
+    (g) => !(misaligned && report.alignment.method === "thermal_only" && g === "Fixed-stand thermal alignment applied"),
+  );
+  const guidance = formatGuidance(lines, locale);
+  const headline = notChecked
+    ? s.notCheckedTitle
+    : weak
+      ? s.weakTitle
+      : n > 0
+        ? s.suspects(n)
+        : partlyChecked(report)
+          ? s.noSuspectsPartial
+          : s.noSuspects;
+  const noticeText = (x: AnalysisNotice): string => {
+    switch (x.kind) {
+      case "reference_gap":
+        return s.noticeReferenceGap(Math.max(1, Math.round(x.pct)));
+      case "emissivity_mismatch":
+        return s.noticeEmissivity(fmt.num(x.golden), fmt.num(x.uut));
+      case "reflected_temp_mismatch":
+        return s.noticeReflected(fmt.temp(x.golden_c), fmt.temp(x.uut_c));
+      case "scale_clipped":
+        return s.noticeClipped(x.pixels, fmt.temp(x.max_c));
+      case "board_not_verified":
+        return s.noticeNotVerified;
+    }
+  };
   const calCapture = isCalibratedVideo(p.payload.uut_camera_model);
   const calReference = isCalibratedVideo(p.payload.golden_camera_model);
 
@@ -76,33 +107,54 @@ export function Panel(p: PanelProps) {
     <aside className={styles.panel} aria-label={s.findings}>
       <div className={styles.scroll}>
         <header className={styles.verdict}>
-          <h2 className={cx(styles.headline, weak && styles.weak)} data-testid="verdict" data-verdict={weak ? "weak" : n > 0 ? "suspects" : "clear"}>
-            {weak ? s.weakTitle : n > 0 ? s.suspects(n) : s.noSuspects}
-          </h2>
-          {weak && (
-            <>
-              <p className={styles.note}>{s.weakBody}</p>
-              {guidance.length > 0 && (
-                <ul className={styles.guidance}>
-                  {guidance.map((g) => (
-                    <li key={g}>{g}</li>
-                  ))}
-                </ul>
-              )}
-              <Button variant="primary" className={styles.alignBtn} onClick={p.onAlign}>
-                {s.alignByHand}
-              </Button>
-            </>
+          {p.stale && (
+            <div className={styles.caution} role="alert" data-testid="stale-notice">
+              <Icon name="warning" size={16} />
+              <div>
+                <p className={styles.cautionTitle}>{s.staleTitle}</p>
+                <p className={styles.cautionText}>{s.staleBody}</p>
+                {p.onReinspect && (
+                  <Button variant="primary" className={styles.alignBtn} onClick={p.onReinspect} data-testid="reinspect">
+                    {s.inspectAgain}
+                  </Button>
+                )}
+              </div>
+            </div>
           )}
-          {!weak && n === 0 && <p className={styles.note}>{s.noSuspectsNote}</p>}
+          <h2 className={cx(styles.headline, unreliable && styles.flagged)} data-testid="verdict" data-verdict={verdict}>
+            {unreliable && <Icon name="warning" size={20} />}
+            {headline}
+          </h2>
+          {notChecked && <p className={styles.cautionText}>{s.notCheckedBody}</p>}
+          {weak && !p.stale && <p className={styles.note}>{s.weakBody}</p>}
+          {misaligned && unreliable && guidance.length > 0 && (
+            <ul className={styles.guidance}>
+              {guidance.map((g) => (
+                <li key={g}>{g}</li>
+              ))}
+            </ul>
+          )}
+          {(weak || (notChecked && misaligned)) && !p.stale && (
+            <Button variant="primary" className={styles.alignBtn} onClick={p.onAlign}>
+              {s.alignByHand}
+            </Button>
+          )}
+          {verdict === "clear" && <p className={styles.note}>{s.noSuspectsNote}</p>}
+          {notices.map((x) => (
+            <div key={x.kind} className={styles.caution} role="note" data-testid="analysis-notice" data-kind={x.kind}>
+              <Icon name="warning" size={16} />
+              <p className={styles.cautionText}>{noticeText(x)}</p>
+            </div>
+          ))}
+          {missingPct !== null && (
+            <div className={styles.caution} role="note" data-testid="coverage-notice">
+              <Icon name="warning" size={16} />
+              <p className={styles.cautionText}>{s.clippedBoard(missingPct)}</p>
+            </div>
+          )}
           {shift && (
             <p className={styles.note} data-testid="shift-notice">
               {median < 0 ? s.shiftCooler(fmt.temp(Math.abs(median))) : s.shiftWarmer(fmt.temp(Math.abs(median)))}
-            </p>
-          )}
-          {missingPct !== null && (
-            <p className={styles.note} data-testid="coverage-notice">
-              {s.clippedBoard(missingPct)}
             </p>
           )}
           {weak && n === 0 && <p className={styles.note}>{s.weakEmpty}</p>}
@@ -119,7 +171,7 @@ export function Panel(p: PanelProps) {
         </header>
 
         {n > 0 && (
-          <ul ref={listRef} className={cx(styles.list, weak && styles.unreliable)} aria-label={s.findingsList}>
+          <ul ref={listRef} className={cx(styles.list, unreliable && styles.unreliable)} aria-label={s.findingsList}>
             {report.anomalies.map((a) => {
               const open = p.selectedId === a.id;
               const hints = formatAnomalyHints(a, median, locale).filter((h) => !RESTATING.test(h));
@@ -142,14 +194,20 @@ export function Panel(p: PanelProps) {
                       {a.polarity === "hot" ? s.hot : s.cold}
                     </span>
                     <span className={styles.zoneName}>{a.matched_zones.join(", ")}</span>
-                    <span className={styles.delta}>{fmt.delta(a.peak_env_delta_c)}</span>
+                    <span className={styles.delta}>
+                      {a.at_scale_max && a.polarity === "hot" ? "≥ " : ""}
+                      {fmt.delta(a.peak_env_delta_c)}
+                    </span>
                     {a.severity === "critical" && <span className={styles.sr}>{s.critical}</span>}
                   </button>
                   {open && (
                     <div className={styles.detail}>
                       <dl className={styles.facts}>
                         <dt>{s.capturePeak}</dt>
-                        <dd>{fmt.temp(a.peak_uut_c)}</dd>
+                        <dd>
+                          {a.at_scale_max ? "≥ " : ""}
+                          {fmt.temp(a.peak_uut_c)}
+                        </dd>
                         <dt>{s.referencePeak}</dt>
                         <dd>{fmt.temp(a.peak_gold_c)}</dd>
                         <dt>{s.area}</dt>
@@ -189,7 +247,7 @@ export function Panel(p: PanelProps) {
               <dt>{s.shift}</dt>
               <dd>{fmt.num(report.alignment.center_shift_px, 1)} px</dd>
             </dl>
-            {!weak && guidance.length > 0 && (
+            {!(misaligned && unreliable) && guidance.length > 0 && (
               <ul className={styles.hints}>
                 {guidance.map((g) => (
                   <li key={g}>{g}</li>
@@ -203,9 +261,7 @@ export function Panel(p: PanelProps) {
                 {p.history.slice(0, 8).map((h) => (
                   <li key={h.id}>
                     <span className={styles.hFile}>{h.report.uut_source}</span>
-                    <span className={styles.hMeta}>
-                      {h.side === "front" ? sh.front : sh.back} · {h.report.anomalies.length}
-                    </span>
+                    <HistoryMeta record={h} side={h.side === "front" ? sh.front : sh.back} weak={s.historyWeak} notChecked={s.historyNotChecked} />
                     <span className={styles.hMeta}>{fmt.date(h.created_at)}</span>
                   </li>
                 ))}
@@ -222,7 +278,7 @@ export function Panel(p: PanelProps) {
           </button>
         )}
         <div className={styles.actions}>
-          <Button variant={weak ? "secondary" : "primary"} className={styles.next} onClick={p.onNext}>
+          <Button variant={weak || p.stale ? "secondary" : "primary"} className={styles.next} onClick={p.onNext}>
             {s.nextCapture}
           </Button>
           <Popover
@@ -232,9 +288,11 @@ export function Panel(p: PanelProps) {
             )}
           >
             <Menu label={s.more}>
-              <MenuItem icon="download" shortcut="Ctrl+E" onSelect={p.onExport}>
-                {s.exportReport}
-              </MenuItem>
+              {!p.stale && (
+                <MenuItem icon="download" shortcut="Ctrl+E" onSelect={p.onExport}>
+                  {s.exportReport}
+                </MenuItem>
+              )}
               <MenuItem icon="camera" shortcut="Ctrl+S" onSelect={p.onSaveSnapshot}>
                 {s.saveSnapshot}
               </MenuItem>
@@ -244,9 +302,11 @@ export function Panel(p: PanelProps) {
               <MenuItem icon="camera" onSelect={p.onCalibrated}>
                 {s.calibratedVideo}
               </MenuItem>
-              <MenuItem icon="target" onSelect={p.onAlign}>
-                {s.alignByHand}
-              </MenuItem>
+              {!p.stale && (
+                <MenuItem icon="target" onSelect={p.onAlign}>
+                  {s.alignByHand}
+                </MenuItem>
+              )}
               <div role="separator" className={styles.sep} />
               {!p.watching && (
                 <MenuItem icon="folder" onSelect={p.onWatch}>
@@ -269,6 +329,25 @@ export function Panel(p: PanelProps) {
         </div>
       </footer>
     </aside>
+  );
+}
+
+/** A count alone would make a weak or unchecked result look like a clean one. */
+export function HistoryMeta({ record, side, weak, notChecked }: { record: InspectionRecord; side: string; weak: string; notChecked: string }) {
+  const v = verdictOf(record.report);
+  const flag = v === "weak" ? weak : v === "not_checked" ? notChecked : null;
+  return (
+    <>
+      <span className={styles.hMeta} data-verdict={v}>
+        {side} · {record.report.anomalies.length}
+      </span>
+      {flag && (
+        <span className={styles.hFlag}>
+          <Icon name="warning" size={16} />
+          {flag}
+        </span>
+      )}
+    </>
   );
 }
 
