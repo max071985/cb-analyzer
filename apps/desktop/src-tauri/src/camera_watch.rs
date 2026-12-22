@@ -477,7 +477,7 @@ mod tests {
     fn a_capture_taken_while_the_same_camera_was_away_is_imported() {
         let known = item("o1", "FLIR0001.jpg");
         let camera = Fake::with([
-            Ok(whole(&[known.clone()])),
+            Ok(whole(std::slice::from_ref(&known))),
             Err("gone".into()),
             Ok(whole(&[known, item("o2", "FLIR0002.jpg")])),
         ]);
