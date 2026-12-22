@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const NOT_FLIR: &str = "The selected device is not a FLIR camera.";
 const UNREACHABLE: &str = "The camera is not reachable. Automatic import will go on when it \
                            is connected again.";
-const STOPPED: &str = "Automatic import has stopped";
 const MAX_IMPORT_TRIES: u8 = 3;
 /// Polls that must fail in a row before anyone is told: one failure is often nothing.
 const POLLS_BEFORE_UNREACHABLE: u32 = 3;
@@ -112,11 +111,9 @@ impl Watch {
         let update = self.tracker.update_listing(&listing);
         for item in update.uncertain {
             let name = &item.file_name;
-            let message = format!(
-                "It could not be told whether {name} is new, so it was not imported. Import \
-                 it from the list if needed."
-            );
-            report(self.error(Some(name), message, false));
+            let message = "It could not be told whether this file is new, so it was not \
+                           imported. Import it from the list if needed.";
+            report(self.error(Some(name), message.into(), false));
         }
         for item in update.ready {
             if stop.load(Ordering::Relaxed) {
@@ -149,9 +146,8 @@ impl Watch {
                         self.tries.remove(&key);
                         self.tracker.mark_handled(&item);
                         let name = &item.file_name;
-                        let message = format!(
-                            "Could not import {name} after {MAX_IMPORT_TRIES} attempts: {e}"
-                        );
+                        // The interface puts "Could not import <name>" in front.
+                        let message = format!("Tried {MAX_IMPORT_TRIES} times: {e}");
                         report(self.error(Some(name), message, false));
                     }
                 }
@@ -180,9 +176,7 @@ impl Watch {
             0
         };
         if self.failed_while_connected >= POLLS_BEFORE_GIVING_UP {
-            return Err(format!(
-                "{STOPPED}: the files on the camera cannot be read ({error})."
-            ));
+            return Err(format!("The files on the camera cannot be read ({error})."));
         }
         if self.failed_polls >= POLLS_BEFORE_UNREACHABLE && !self.reported_unreachable {
             self.reported_unreachable = true;
@@ -206,7 +200,7 @@ impl Watch {
             }
             Ok(())
         }))
-        .unwrap_or_else(|_| Err(format!("{STOPPED} unexpectedly.")));
+        .unwrap_or_else(|_| Err("The watch failed unexpectedly.".to_string()));
         if let Err(message) = end
             && !stop.load(Ordering::Relaxed)
         {
@@ -403,7 +397,7 @@ mod tests {
             heard.errors,
             [error(
                 Some("FLIR0001.jpg"),
-                "Could not import FLIR0001.jpg after 3 attempts: USB error",
+                "Tried 3 times: USB error",
                 false
             )]
         );
@@ -462,8 +456,7 @@ mod tests {
                 error(None, UNREACHABLE, false),
                 error(
                     None,
-                    "Automatic import has stopped: the files on the camera cannot be read \
-                     (access denied).",
+                    "The files on the camera cannot be read (access denied).",
                     true
                 ),
             ]

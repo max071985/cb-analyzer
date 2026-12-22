@@ -303,12 +303,11 @@ const GRACE: Duration = Duration::from_secs(15);
 /// A watcher that keeps failing although it can be restarted is given up on.
 const MAX_ERRORS_PER_MINUTE: usize = 5;
 
-const REMOVED: &str = "The watched folder was removed or renamed. Folder watching has stopped.";
-const REPLACED: &str = "The watched folder was replaced by another folder with the same name. \
-                        Folder watching has stopped.";
-const UNREACHABLE: &str =
-    "The watched folder has not been reachable for 15 seconds. Folder watching has stopped.";
-const FAILED: &str = "Folder watching failed and has stopped";
+// The interface puts "Stopped watching <folder>." in front of these.
+const REMOVED: &str = "The folder was removed or renamed.";
+const REPLACED: &str = "It was replaced by another folder with the same name.";
+const UNREACHABLE: &str = "It has not been reachable for 15 seconds.";
+const FAILED: &str = "Watching it failed";
 
 #[derive(Debug, Clone, PartialEq)]
 enum Signal {
@@ -431,6 +430,12 @@ impl Monitor {
                 if created {
                     self.settler.known.remove(&path);
                 }
+                // `touch` drops what does not fit; a later look at the folder finds it.
+                if self.settler.pending.len() >= MAX_TRACKED
+                    && !self.settler.pending.contains_key(&path)
+                {
+                    self.rescan_due = true;
+                }
                 self.settler.touch(path, now);
             }
             Signal::Gone => return Err(REMOVED.into()),
@@ -475,14 +480,16 @@ impl Monitor {
 
     /// Returns the finished files.
     fn step(&mut self, now: Instant) -> Vec<PathBuf> {
-        // Waiting for an empty queue keeps a rescan from overflowing it.
+        // Waiting for room keeps a rescan from overflowing the queue. It must not wait for an
+        // empty one: an empty or locked file stays pending for as long as it is like that.
         if self.rescan_due
-            && !self.settler.has_pending()
+            && self.settler.pending.len() < MAX_TRACKED / 2
             && let Ok(files) = captures_in(&self.folder)
         {
             self.rescan_due = false;
             for (path, stat) in files {
-                if self.settler.is_known(&path, stat) {
+                // Touching a pending file again would restart its quiet period.
+                if self.settler.pending.contains_key(&path) || self.settler.is_known(&path, stat) {
                     continue;
                 }
                 if self.settler.pending.len() >= MAX_TRACKED {
@@ -917,6 +924,72 @@ mod session_tests {
             monitor.handle(s, now).unwrap();
         }
         assert_eq!(drain(&mut monitor, now), [folder.join("missed.jpg")]);
+    }
+
+    #[test]
+    fn a_file_that_stays_pending_does_not_hold_up_a_rescan() {
+        let dir = Dir::new("starved");
+        let folder = dir.watched();
+        let mut monitor = Monitor::new(&folder, QUICK);
+        let now = Instant::now();
+        std::fs::write(folder.join("empty.jpg"), b"").unwrap();
+        let empty = Signal::Changed {
+            path: folder.join("empty.jpg"),
+            created: true,
+        };
+        monitor.handle(empty, now).unwrap();
+        std::fs::write(folder.join("missed.jpg"), b"new").unwrap();
+        monitor.handle(Signal::Rescan, now).unwrap();
+        assert_eq!(drain(&mut monitor, now), [folder.join("missed.jpg")]);
+    }
+
+    #[test]
+    fn events_that_do_not_fit_the_queue_are_made_up() {
+        let dir = Dir::new("overflow");
+        let folder = dir.watched();
+        let mut monitor = Monitor::new(&folder, QUICK);
+        let now = Instant::now();
+        let changed = |name: String| Signal::Changed {
+            path: folder.join(name),
+            created: true,
+        };
+        // Files gone again before they settle still take up room until then.
+        for i in 0..MAX_TRACKED {
+            monitor.handle(changed(format!("{i}.jpg")), now).unwrap();
+        }
+        std::fs::write(folder.join("late.jpg"), b"new").unwrap();
+        monitor.handle(changed("late.jpg".into()), now).unwrap();
+        assert_eq!(drain(&mut monitor, now), [folder.join("late.jpg")]);
+    }
+
+    #[test]
+    fn a_file_that_arrived_while_the_watch_was_set_up_is_reported() {
+        let dir = Dir::new("gap");
+        let folder = dir.watched();
+        let file = folder.join("arrived.jpg");
+        std::fs::write(&file, b"data").unwrap();
+        // It is in the snapshot, and the watcher also queued an event for it.
+        for (created, expected) in [(false, Vec::new()), (true, vec![file.clone()])] {
+            let mut monitor = Monitor::new(&folder, QUICK);
+            let now = Instant::now();
+            let path = file.clone();
+            monitor
+                .handle(Signal::Changed { path, created }, now)
+                .unwrap();
+            assert_eq!(drain(&mut monitor, now), expected, "created: {created}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_not_the_one_first_watched_is_reported() {
+        // What is left when the parent folder cannot be watched for renames.
+        let dir = Dir::new("replaced");
+        let mut monitor = Monitor::new(&dir.watched(), QUICK);
+        monitor.identity = Some(SystemTime::UNIX_EPOCH);
+        assert_eq!(
+            monitor.probe(Instant::now(), || true),
+            Err(REPLACED.to_string())
+        );
     }
 
     #[test]

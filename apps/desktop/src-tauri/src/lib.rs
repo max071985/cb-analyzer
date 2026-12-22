@@ -923,11 +923,11 @@ fn start_watch_folder(
     state: State<'_, AppState>,
 ) -> Result<watch::FolderSummary, String> {
     let path = PathBuf::from(&folder_path);
+    // Taken before the folder is touched, so that a stop during a slow look at it wins.
+    let ticket = lock(&state.watch).begin();
     if !path.is_dir() {
         return Err(format!("Not a folder: {folder_path}"));
     }
-    // Taken before the scan, so that a stop during it wins.
-    let ticket = lock(&state.watch).begin();
     let summary = watch::scan_folder(&path);
     let file_app = app_handle.clone();
     let old = lock(&state.watch).install_if_current(ticket, || {
