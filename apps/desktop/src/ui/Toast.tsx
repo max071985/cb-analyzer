@@ -90,7 +90,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   // A focused toast that disappears would drop focus on <body>, outside an open dialog.
   useLayoutEffect(() => {
     const back = returnTo.current;
-    if (back?.isConnected && document.activeElement === document.body) back.focus();
+    if (back?.isConnected && document.activeElement === document.body) {
+      // Once only: a later toast must not pull focus back here.
+      returnTo.current = null;
+      back.focus();
+    }
   }, [items]);
 
   const api = useMemo(() => ({ show, dismiss }), [show, dismiss]);
