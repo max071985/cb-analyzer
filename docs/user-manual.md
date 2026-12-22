@@ -363,7 +363,7 @@ Before any capture, check these in CB Analyzer:
 
 The same title and steps appear in the board editor's **Reference** section when a reference cannot be added.
 
-**Choose capture** is the main button on the error screen. **Try again** runs the same file again the same way. **Retry in Stand mode** appears only when the failed attempt used Handheld mode; it runs the file with the stand alignment, which can still refuse it or mark the result weak (section 2.2). Use it only when the camera really was fixed above the board.
+**Choose another capture** is the main button on the error screen. **Try again** runs the same file again the same way. **Retry in Stand mode** appears only when the failed attempt used Handheld mode; it runs the file with the stand alignment, which can still refuse it or mark the result weak (section 2.2). Use it only when the camera really was fixed above the board.
 
 #### Poor-Match Warning
 
