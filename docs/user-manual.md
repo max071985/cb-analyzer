@@ -541,7 +541,7 @@ The verdicts and caution notices are listed in [section 5](#step-2-read-the-verd
 Click the **Settings** gear icon (or press `Ctrl+,`) to configure appearance and language:
 
 ![Settings and themes dialog](screenshots/en/11-settings-themes.png)
-*Figure 18 — Settings dialog with built-in themes, the example themes installed, Save a copy, the EN/RU language switcher, the update check and the user manual.*
+*Figure 18 — Settings dialog with built-in themes, the example themes installed, Save a copy, the EN/RU language switcher, the update settings and the way back to older versions.*
 
 - **Language:** Switch immediately between **English** and **Русский**.
 - **Built-in Themes:**
