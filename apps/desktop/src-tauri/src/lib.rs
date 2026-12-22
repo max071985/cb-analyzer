@@ -437,7 +437,8 @@ pub fn compute_inspection(
     ctx: &AnalysisContext,
 ) -> Result<(AlignmentResult, AnalysisReport), String> {
     let aligned =
-        align_to_golden_with(golden, uut, profile, Some(mode), allow_poor_match).map_err(err_text)?;
+        align_to_golden_with(golden, uut, &profile.for_side(side), Some(mode), allow_poor_match)
+            .map_err(err_text)?;
     let report = analyze_aligned_board_with(
         golden,
         &uut.source_name,
@@ -574,7 +575,7 @@ fn manual_alignment(
     let aligned = align_with_manual_points(
         &cached.golden,
         &cached.uut,
-        &cached.profile,
+        &cached.profile.for_side(side),
         uut_pts_norm,
         gold_pts_norm,
     )
@@ -668,6 +669,8 @@ fn analysis_settings(profile: &BoardProfile) -> serde_json::Value {
     p.soak_time_s = 0;
     p.expected_voltage_v = None;
     p.current_limit_a = None;
+    // Giving the back the area it already uses changes nothing.
+    p.board_roi_back = Some(*p.roi(BoardSide::Back));
     for zone in p.exclusion_zones.iter_mut().chain(&mut p.functional_zones) {
         zone.notes = None;
     }
@@ -913,7 +916,8 @@ fn score_live_frame_b64(
     let raw_b64 = jpeg_b64.split(',').next_back().unwrap_or(&jpeg_b64);
     let img_bytes = B64.decode(raw_b64).map_err(err_text)?;
     let golden = load_golden(&state.store, &state.cache, &profile_id, side)?;
-    score_live_frame(&golden.frame, &img_bytes, &golden.record.profile, mode).map_err(err_text)
+    let profile = golden.record.profile.for_side(side);
+    score_live_frame(&golden.frame, &img_bytes, &profile, mode).map_err(err_text)
 }
 
 #[tauri::command(async)]
@@ -1977,6 +1981,61 @@ mod result_tests {
         .unwrap()
     }
 
+    /// One soft bump in each half, too smooth for feature matching. `shift` moves the left one right
+    /// and the right one left, so an alignment shows which half it was fitted to.
+    fn halves(shift: isize) -> Vec<u8> {
+        let t: Vec<f32> = (0..160 * 120)
+            .map(|i| {
+                let (x, y) = (i % 160, i / 160);
+                let cx = if x < 80 { 40 + shift } else { 120 - shift };
+                let d2 = ((x - cx).pow(2) + (y - 60).pow(2)) as f32;
+                30.0 + 12.0 * (-d2 / 300.0).exp()
+            })
+            .collect();
+        cb_core::encode_calibrated_fff_bytes(&t, 160, 120, "FLIR C5").unwrap()
+    }
+
+    #[test]
+    fn each_side_is_aligned_by_its_own_board_area() {
+        let db = db("areas");
+        let half = |x| cb_core::RectNorm { x, y: 0.1, w: 0.4, h: 0.8 };
+        let mut p = profile();
+        p.board_roi = half(0.05);
+        p.board_roi_back = Some(half(0.55));
+        save_board(&db.store, &db.cache, &p).unwrap();
+        for (side, shift) in [(BoardSide::Front, (-2, 0)), (BoardSide::Back, (2, 0))] {
+            set_golden(&db.store, &db.cache, "board-1", side, &halves(0)).unwrap();
+            let res = run_inspection(
+                &db.store,
+                &db.cache,
+                InspectionRequest {
+                    profile_id: "board-1",
+                    side,
+                    mode: AlignmentMode::Fixed,
+                    source_name: "uut.fff".into(),
+                    uut_bytes: halves(2),
+                    allow_poor_match: false,
+                },
+            )
+            .unwrap();
+            assert_eq!(res.report.alignment.thermal_polish_px, shift, "automatic, {side:?}");
+            let id = &res.inspection_id;
+            let by_hand =
+                manual_alignment(&db.store, &db.cache, id, "board-1", side, CORNERS, CORNERS).unwrap();
+            assert_eq!(by_hand.report.alignment.thermal_polish_px, shift, "manual, {side:?}");
+        }
+    }
+
+    #[test]
+    fn giving_the_back_the_area_it_already_uses_keeps_results() {
+        let db = db("same-area");
+        let id = inspect(&db).inspection_id;
+        let mut p = profile();
+        p.board_roi_back = Some(p.board_roi);
+        save_board(&db.store, &db.cache, &p).unwrap();
+        export(&db, &id).unwrap();
+    }
+
     fn history(db: &Db) -> Vec<InspectionRecord> {
         lock(&db.store).list_inspections("board-1", 100).unwrap()
     }
@@ -2122,9 +2181,12 @@ mod result_tests {
             notes: None,
         };
         type Change = fn(&mut BoardProfile, cb_core::BoardZone);
-        let changes: [(&str, Change); 6] = [
+        let changes: [(&str, Change); 7] = [
             ("thresholds", |p, _| p.thresholds.min_blob_pixels = 9),
             ("board area", |p, _| p.board_roi.w = 0.5),
+            ("back board area", |p, _| {
+                p.board_roi_back = Some(cb_core::RectNorm { w: 0.5, ..p.board_roi })
+            }),
             ("mask", |p, z| p.exclusion_zones.push(z)),
             ("component", |p, z| p.functional_zones.push(z)),
             ("emissivity", |p, _| p.emissivity_override = Some(0.8)),

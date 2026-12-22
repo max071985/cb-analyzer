@@ -191,10 +191,11 @@ pub fn render_overlay_rgb(
     let sy_scale = out_h as f32 / h as f32;
 
     // Draw board ROI border (subtle green)
-    let rx0 = (profile.board_roi.x * out_w as f32) as i32;
-    let ry0 = (profile.board_roi.y * out_h as f32) as i32;
-    let rx1 = ((profile.board_roi.x + profile.board_roi.w) * out_w as f32) as i32;
-    let ry1 = ((profile.board_roi.y + profile.board_roi.h) * out_h as f32) as i32;
+    let roi = profile.roi(report.side);
+    let rx0 = (roi.x * out_w as f32) as i32;
+    let ry0 = (roi.y * out_h as f32) as i32;
+    let rx1 = ((roi.x + roi.w) * out_w as f32) as i32;
+    let ry1 = ((roi.y + roi.h) * out_h as f32) as i32;
     draw_rect(&mut out, rx0, ry0, rx1, ry1, Rgb([60, 220, 120]), 1);
 
     // Draw anomaly bounding boxes + labels

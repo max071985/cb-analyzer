@@ -130,6 +130,41 @@ fn profile_alignment_mode_applies_unless_mode_is_given() {
     assert!(stdout(&o).contains("Aligned (Handheld)"), "{}", stdout(&o));
 }
 
+/// One soft bump in each half, too smooth for feature matching. `shift` moves the left one right
+/// and the right one left, so an alignment shows which half it was fitted to.
+fn halves(shift: isize) -> Vec<u8> {
+    let t: Vec<f32> = (0..160 * 120)
+        .map(|i| {
+            let (x, y) = (i % 160, i / 160);
+            let cx = if x < 80 { 40 + shift } else { 120 - shift };
+            let d2 = ((x - cx).pow(2) + (y - 60).pow(2)) as f32;
+            30.0 + 12.0 * (-d2 / 300.0).exp()
+        })
+        .collect();
+    encode_calibrated_fff_bytes(&t, 160, 120, "FLIR C5").unwrap()
+}
+
+#[test]
+fn each_side_uses_its_own_board_area() {
+    let dir = workdir("areas");
+    let half = |x| RectNorm { x, y: 0.1, w: 0.4, h: 0.8 };
+    let profile = BoardProfile {
+        board_roi: half(0.05),
+        board_roi_back: Some(half(0.55)),
+        ..BoardProfile::default()
+    };
+    let profile = save_profile(&dir, &profile);
+    let (golden, uut) = (dir.join("golden.fff"), dir.join("uut.fff"));
+    std::fs::write(&golden, halves(0)).unwrap();
+    std::fs::write(&uut, halves(2)).unwrap();
+    for (side, shift) in [("front", -2), ("back", 2)] {
+        let args = ["--profile", &profile, "--mode", "fixed", "--side", side];
+        let o = compare(&golden, &uut, &dir, &args);
+        let found = report(&dir)["alignment"]["thermal_polish_px"].clone();
+        assert_eq!(found, serde_json::json!([shift, 0]), "{side}: {}", stdout(&o));
+    }
+}
+
 #[test]
 fn profile_emissivity_is_used_for_both_files() {
     let dir = workdir("emissivity");

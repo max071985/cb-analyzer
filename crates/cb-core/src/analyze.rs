@@ -208,6 +208,7 @@ pub fn analyze_aligned_board_with(
     let h = golden.thermal_height;
     let n = w * h;
     let th = &profile.thresholds.sanitized();
+    let roi = profile.roi(side);
 
     let mut roi_mask = vec![false; n];
     let mut raw_delta_map = vec![f32::NAN; n];
@@ -224,7 +225,7 @@ pub fn analyze_aligned_board_with(
         for x in 0..w {
             let nx = (x as f32 + 0.5) / w as f32;
             let idx = y * w + x;
-            if !profile.board_roi.contains(nx, ny) {
+            if !roi.contains(nx, ny) {
                 continue;
             }
             let excluded = profile

@@ -206,7 +206,7 @@ fn compare_captures(
     let (uut, uut_scale) = uut_file.decode(profile)?;
     let requested = mode.unwrap_or(profile.alignment_mode);
     let used = effective_mode(&golden, &uut, requested);
-    let aligned = align_to_golden(&golden, &uut, profile, Some(used))?;
+    let aligned = align_to_golden(&golden, &uut, &profile.for_side(side), Some(used))?;
     let context = AnalysisContext {
         uut_calibration: Some(uut.calibration.clone()),
         golden_scale,

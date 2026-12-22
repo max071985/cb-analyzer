@@ -145,8 +145,12 @@ pub struct BoardProfile {
     pub emissivity_override: Option<f32>,
     /// Additional close-range `(dx, dy)` pixel offset applied to FLIR PiP mapping.
     pub parallax_offset: (f32, f32),
-    /// Interior PCB region of interest (normalized `0..1` in thermal FOV).
+    /// Interior PCB region of interest (normalized `0..1` in thermal FOV): the front's, and the
+    /// back's too while [`Self::board_roi_back`] is unset. Read it through [`Self::roi`].
     pub board_roi: RectNorm,
+    /// The back's own board area. Versions up to 0.3.1 ignore it and use `board_roi` for both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_roi_back: Option<RectNorm>,
     /// Shiny metal brackets / connectors to ignore on a per-side basis.
     pub exclusion_zones: Vec<BoardZone>,
     /// Functional component zones drawn by engineers (Tier 1).
@@ -173,6 +177,7 @@ impl Default for BoardProfile {
                 w: 0.87,
                 h: 0.70,
             },
+            board_roi_back: None,
             exclusion_zones: Vec::new(),
             functional_zones: Vec::new(),
             thresholds: AnomalyThresholds::default(),
@@ -181,6 +186,24 @@ impl Default for BoardProfile {
 }
 
 impl BoardProfile {
+    /// The board area inspected on `side`.
+    pub fn roi(&self, side: BoardSide) -> &RectNorm {
+        match (side, &self.board_roi_back) {
+            (BoardSide::Back, Some(back)) => back,
+            _ => &self.board_roi,
+        }
+    }
+
+    /// The profile with `board_roi` set to the area of `side`, for the alignment functions,
+    /// which are not told the side.
+    pub fn for_side(&self, side: BoardSide) -> Self {
+        Self {
+            board_roi: *self.roi(side),
+            board_roi_back: None,
+            ..self.clone()
+        }
+    }
+
     pub fn load_json(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let text = std::fs::read_to_string(path)?;
         let profile: Self = serde_json::from_str(&text)?;
@@ -217,11 +240,17 @@ impl BoardProfile {
                 "profile revision must be at most 120 non-control characters".into(),
             ));
         }
-        validate_rect(&self.board_roi, "board_roi")?;
-        if !covers_a_pixel(&self.board_roi) {
-            return Err(CoreError::InvalidProfile(
-                "the board area is too small: it contains no pixel of the thermal image".into(),
-            ));
+        for (roi, label) in [
+            (Some(&self.board_roi), "board_roi"),
+            (self.board_roi_back.as_ref(), "board_roi_back"),
+        ] {
+            let Some(roi) = roi else { continue };
+            validate_rect(roi, label)?;
+            if !covers_a_pixel(roi) {
+                return Err(CoreError::InvalidProfile(
+                    "the board area is too small: it contains no pixel of the thermal image".into(),
+                ));
+            }
         }
         if !self.parallax_offset.0.is_finite()
             || !self.parallax_offset.1.is_finite()
