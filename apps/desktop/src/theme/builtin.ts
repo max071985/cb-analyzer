@@ -18,7 +18,7 @@ export const BUILTIN_THEMES: ThemeDef[] = [
     appearance: "light",
     colors: {
       background: "#f3f4f4", surface: "#ffffff", text: "#16181a", muted: "#5a6165", accent: "#16181a",
-      hot: "#c22d1b", cold: "#1560bd", ok: "#1c7443", warn: "#8a5800", stage: "#e4e6e6",
+      hot: "#ba2b1a", cold: "#1560bd", ok: "#1b6f40", warn: "#895700", stage: "#e4e6e6",
     },
   },
   {
@@ -38,7 +38,7 @@ export const BUILTIN_THEMES: ThemeDef[] = [
     appearance: "dark",
     colors: {
       background: "#0e2b22", surface: "#133528", text: "#e9f2ec", muted: "#9db8aa", accent: "#e3c27a",
-      hot: "#ff7a5c", cold: "#7cb8ff", ok: "#7ad6a0", warn: "#f0c35a", stage: "#081c16",
+      hot: "#ff7d5f", cold: "#7cb8ff", ok: "#7ad6a0", warn: "#f0c35a", stage: "#081c16",
     },
   },
   {

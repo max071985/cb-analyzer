@@ -39,7 +39,9 @@ export interface BoardProfile {
   current_limit_a: number | null;
   emissivity_override: number | null;
   parallax_offset: [number, number];
+  /** The front's board area, and the back's while `board_roi_back` is unset. */
   board_roi: RectNorm;
+  board_roi_back?: RectNorm | null;
   exclusion_zones: BoardZone[];
   functional_zones: BoardZone[];
   thresholds: AnomalyThresholds;
@@ -66,6 +68,8 @@ export interface AlignmentQuality {
   confidence_score: number;
   passed: boolean;
   guidance: string[];
+  /** Missing in reports saved before 0.4. */
+  method?: "features" | "thermal_only" | "manual";
 }
 
 export interface ThermalAnomaly {
@@ -83,7 +87,22 @@ export interface ThermalAnomaly {
   peak_env_delta_c: number;
   matched_zones: string[];
   triage_hints: string[];
+  /** The part may be hotter: its reading sits at the top of a calibrated-video scale. */
+  at_scale_max?: boolean;
+  /** The reference is blank here: `peak_gold_c` is the alarm temperature and the deltas count from it. */
+  no_reference?: boolean;
 }
+
+/** Overall result. Missing in reports saved before 0.4. */
+export type Verdict = "not_checked" | "weak" | "suspects" | "clear";
+
+/** Caveats to show next to the verdict. */
+export type AnalysisNotice =
+  | { kind: "reference_gap"; pct: number }
+  | { kind: "emissivity_mismatch"; golden: number; uut: number }
+  | { kind: "reflected_temp_mismatch"; golden_c: number; uut_c: number }
+  | { kind: "scale_clipped"; max_c: number; pixels: number }
+  | { kind: "board_not_verified" };
 
 export interface BoardThermalStats {
   valid_roi_pixels: number;
@@ -105,6 +124,7 @@ export interface BoardThermalStats {
   env_delta_max_c: number;
   global_shift_warning: string | null;
   roi_coverage_warning?: string | null;
+  reference_gap_pixels?: number;
 }
 
 export interface AnalysisReport {
@@ -115,6 +135,8 @@ export interface AnalysisReport {
   alignment: AlignmentQuality;
   stats: BoardThermalStats;
   anomalies: ThermalAnomaly[];
+  verdict?: Verdict | null;
+  notices?: AnalysisNotice[];
 }
 
 export interface ThroughBoardMatch {
@@ -170,6 +192,22 @@ export interface InspectionPayload {
   golden_camera_model: string;
   /** Handheld was requested but Stand was used, because calibrated video is involved. */
   forced_stand: boolean;
+  /** Identifies this result; manual alignment and export name the result they act on. */
+  inspection_id: string;
+  /** The capture as taken (not warped): what corners are marked on in manual alignment. */
+  uut_raw_fov_rgb_url: string;
+}
+
+/** What to do when an imported board already exists. */
+export type ImportPolicy = "create_only" | "replace" | "copy";
+
+/** Contents of a `.cbprofile`, read without importing it. */
+export interface BundlePreview {
+  profile: BoardProfile;
+  has_front: boolean;
+  has_back: boolean;
+  /** The board already stored under this ID. */
+  existing: ProfileRecord | null;
 }
 
 export interface LiveAlignmentScore {
@@ -178,6 +216,16 @@ export interface LiveAlignmentScore {
 }
 
 export type UpdateStatus = "up_to_date" | "update_available" | "no_releases";
+
+/** A published version up to the running one. */
+export interface ReleaseEntry {
+  version: string;
+  current: boolean;
+  release_url: string;
+  download_url: string | null;
+  asset_name: string | null;
+  published_at: string | null;
+}
 
 export interface UpdateCheckResult {
   status: UpdateStatus;
@@ -231,7 +279,29 @@ export interface WatchFolderSummary {
   subfolders_with_captures: { path: string; name: string; captures: number }[];
 }
 
+/** Newest first. `truncated`: the camera holds more than could be read. */
+export interface CameraCaptureList {
+  items: CameraCaptureItem[];
+  truncated: boolean;
+}
+
+/** `flir-watch-stopped`: folder watching ended by itself (folder removed, watcher error). */
+export interface WatchStoppedEvent {
+  path: string;
+  message: string;
+}
+
+/** `flir-camera-watch-error`: a capture could not be imported, or the watch ended (`fatal`). */
+export interface CameraWatchErrorEvent {
+  watched_device_id: string;
+  file_name: string | null;
+  message: string;
+  fatal: boolean;
+}
+
 export interface CameraCaptureEvent {
+  /** The device ID given to `startCameraWatch`; `device_id` differs after a reconnect. */
+  watched_device_id: string;
   device_id: string;
   object_id: string;
   file_name: string;

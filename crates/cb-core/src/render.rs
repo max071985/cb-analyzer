@@ -1,4 +1,4 @@
-use crate::analyze::{AnalysisReport, AnomalyPolarity};
+use crate::analyze::{AnalysisNotice, AnalysisReport, AnomalyPolarity, Verdict};
 use crate::error::CoreError;
 use crate::flir::ThermalFrame;
 use crate::profile::BoardProfile;
@@ -83,6 +83,39 @@ pub fn render_delta_image(
     img
 }
 
+/// False for pixels the analysis never compared (outside the board area, masked, or without a
+/// temperature). Reports read back from JSON carry no per-pixel data and count as compared.
+fn was_compared(report: &AnalysisReport, w: usize, h: usize, x: usize, y: usize) -> bool {
+    report.raw_delta_map.len() != w * h || report.raw_delta_map[y * w + x].is_finite()
+}
+
+/// Grey diagonal stripes: unlike both "no difference" and any heat colour.
+fn hatch(x: u32, y: u32) -> Rgb<u8> {
+    if ((x + y) / 4).is_multiple_of(2) {
+        Rgb([128, 128, 128])
+    } else {
+        Rgb([80, 80, 80])
+    }
+}
+
+/// [`render_delta_image`] of the report's envelope deltas, with pixels that were not compared
+/// hatched so they do not read as "no difference".
+pub fn render_delta_map_image(
+    report: &AnalysisReport,
+    w: usize,
+    h: usize,
+    max_abs_c: f32,
+    scale: u32,
+) -> RgbImage {
+    let mut img = render_delta_image(&report.env_delta_map, w, h, max_abs_c, scale);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        if !was_compared(report, w, h, (x / scale) as usize, (y / scale) as usize) {
+            *px = hatch(x, y);
+        }
+    }
+    img
+}
+
 /// Alpha-blends significant envelope deltas (hot/cold) onto the clean aligned RGB.
 /// No ROI border, boxes or labels are drawn: the UI draws its own interactive markers.
 pub fn render_heat_blend_rgb(
@@ -127,6 +160,18 @@ pub fn render_heat_blend_rgb(
             }
         }
     }
+
+    // Untouched photo means "no difference", so what was not compared is greyed over.
+    for (x, y, px) in out.enumerate_pixels_mut() {
+        let tx = (((x as f32 + 0.5) / sx_scale) as usize).min(w - 1);
+        let ty = (((y as f32 + 0.5) / sy_scale) as usize).min(h - 1);
+        if !was_compared(report, w, h, tx, ty) {
+            let stripe = hatch(x, y).0;
+            for c in 0..3 {
+                px.0[c] = ((px.0[c] as u16 * 7 + stripe[c] as u16 * 3) / 10) as u8;
+            }
+        }
+    }
     out
 }
 
@@ -146,10 +191,11 @@ pub fn render_overlay_rgb(
     let sy_scale = out_h as f32 / h as f32;
 
     // Draw board ROI border (subtle green)
-    let rx0 = (profile.board_roi.x * out_w as f32) as i32;
-    let ry0 = (profile.board_roi.y * out_h as f32) as i32;
-    let rx1 = ((profile.board_roi.x + profile.board_roi.w) * out_w as f32) as i32;
-    let ry1 = ((profile.board_roi.y + profile.board_roi.h) * out_h as f32) as i32;
+    let roi = profile.roi(report.side);
+    let rx0 = (roi.x * out_w as f32) as i32;
+    let ry0 = (roi.y * out_h as f32) as i32;
+    let rx1 = ((roi.x + roi.w) * out_w as f32) as i32;
+    let ry1 = ((roi.y + roi.h) * out_h as f32) as i32;
     draw_rect(&mut out, rx0, ry0, rx1, ry1, Rgb([60, 220, 120]), 1);
 
     // Draw anomaly bounding boxes + labels
@@ -195,7 +241,7 @@ pub fn write_comparison_report_html(
     let scale = recommended_render_scale(w, h);
     let gold_img = render_thermal_image(&golden.temp_c, w, h, t_min, t_max, scale);
     let uut_img = render_thermal_image(aligned_uut_temp_c, w, h, t_min, t_max, scale);
-    let delta_img = render_delta_image(&report.env_delta_map, w, h, 20.0, scale);
+    let delta_img = render_delta_map_image(report, w, h, 20.0, scale);
     let overlay_img = render_overlay_rgb(aligned_uut_fov_rgb, report, w, h, profile);
 
     gold_img.save(dir.join("golden_thermal.png"))?;
@@ -227,12 +273,101 @@ pub fn escape_html(s: &str) -> String {
     out
 }
 
+/// A notice in plain words, as the report shows it.
+pub fn notice_text(notice: &AnalysisNotice) -> String {
+    match notice {
+        AnalysisNotice::ReferenceGap { pct } => format!(
+            "{pct:.0}% of the board area has no temperature in the reference and was not checked."
+        ),
+        AnalysisNotice::EmissivityMismatch { golden, uut } => format!(
+            "The reference and the capture use different emissivity settings ({golden:.2} and {uut:.2}), so their temperatures are not directly comparable."
+        ),
+        AnalysisNotice::ReflectedTempMismatch { golden_c, uut_c } => format!(
+            "The reference and the capture use different reflected temperatures ({golden_c:.1}°C and {uut_c:.1}°C), so their temperatures are not directly comparable."
+        ),
+        AnalysisNotice::ScaleClipped { max_c, pixels } => format!(
+            "{pixels} pixels read at the top of the temperature scale ({max_c:.1}°C). Their true temperature is unknown and may be much higher."
+        ),
+        AnalysisNotice::BoardNotVerified => {
+            "Aligned by temperature only: the board and the side were not verified.".into()
+        }
+    }
+}
+
+/// Whether "nothing found" covers the whole board area with temperatures that can be trusted.
+fn is_fully_clear(report: &AnalysisReport) -> bool {
+    let stats = &report.stats;
+    let gap = stats.reference_gap_pixels;
+    report.effective_verdict() == Verdict::Clear
+        && stats.roi_coverage_warning.is_none()
+        && (gap == 0 || gap * 100 < gap + stats.total_roi_pixels)
+        && report
+            .notices
+            .iter()
+            .all(|n| *n == AnalysisNotice::BoardNotVerified)
+}
+
+/// The verdict in plain words, as the report shows it. "No suspects found" on its own is kept for a
+/// board that was fully checked with temperatures that can be trusted.
+pub fn verdict_headline(report: &AnalysisReport) -> String {
+    let count = report.anomalies.len();
+    match report.effective_verdict() {
+        Verdict::NotChecked => {
+            "Not checked. Too little of the board could be compared, so this is not a pass.".into()
+        }
+        Verdict::Weak => "Alignment is weak. This is not a pass.".into(),
+        Verdict::Suspects => format!("{count} suspect{}", if count == 1 { "" } else { "s" }),
+        Verdict::Clear if is_fully_clear(report) => "No suspects found".into(),
+        Verdict::Clear => "No suspects found in the checked area".into(),
+    }
+}
+
+/// The headline, and the alignment warning with its guidance.
+fn verdict_banners(report: &AnalysisReport) -> String {
+    let class = match report.effective_verdict() {
+        Verdict::NotChecked | Verdict::Suspects => "bad",
+        Verdict::Clear if is_fully_clear(report) => "good",
+        Verdict::Weak | Verdict::Clear => "warn",
+    };
+    let headline = verdict_headline(report);
+    let mut out = format!("<div class=\"verdict {class}\">{headline}</div>");
+    if !report.alignment.passed {
+        let guidance: String = report
+            .alignment
+            .guidance
+            .iter()
+            .map(|g| format!("<li>{}</li>", escape_html(g)))
+            .collect();
+        out.push_str(&format!(
+            "<div class=\"warn\"><b>The alignment did not pass.</b> Findings may be wrong, and no findings proves nothing. Align by hand, or retake the capture with the whole board in frame.<ul>{guidance}</ul></div>"
+        ));
+    }
+    for notice in &report.notices {
+        out.push_str(&format!(
+            "<div class=\"warn\">{}</div>",
+            escape_html(&notice_text(notice))
+        ));
+    }
+    out
+}
+
 fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String {
     let mut rows = String::new();
     if report.anomalies.is_empty() {
-        rows.push_str(
-            "<tr><td colspan=\"7\" style=\"color:#4ade80;text-align:center;\">No thermal anomalies detected above thresholds.</td></tr>",
-        );
+        let (color, text) = match report.effective_verdict() {
+            _ if is_fully_clear(report) => {
+                ("#4ade80", "No thermal anomalies detected above thresholds.")
+            }
+            Verdict::NotChecked => ("#fde68a", "Nothing to list: the board was not checked."),
+            Verdict::Weak => (
+                "#fde68a",
+                "No findings are listed, but with this alignment that proves nothing.",
+            ),
+            _ => ("#e2e8f0", "No anomalies in the checked area."),
+        };
+        rows.push_str(&format!(
+            "<tr><td colspan=\"7\" style=\"color:{color};text-align:center;\">{text}</td></tr>"
+        ));
     } else {
         for a in &report.anomalies {
             let badge_col = match a.polarity {
@@ -245,9 +380,15 @@ fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String 
                 .map(|h| escape_html(h))
                 .collect::<Vec<_>>()
                 .join("<br>");
+            let bound = if a.at_scale_max { "at or above " } else { "" };
+            let gold = if a.no_reference {
+                format!("none (alarm {:.1}°C)", a.peak_gold_c)
+            } else {
+                format!("{:.1}°C", a.peak_gold_c)
+            };
             rows.push_str(&format!(
-                "<tr><td>#{}</td><td style=\"color:{badge_col};font-weight:600\">{:?} ({:?})</td><td>{} px</td><td>{:.1}°C</td><td>{:.1}°C</td><td>{:+.1}°C</td><td>{hints}</td></tr>",
-                a.id, a.polarity, a.severity, a.area_px, a.peak_uut_c, a.peak_gold_c, a.peak_env_delta_c
+                "<tr><td>#{}</td><td style=\"color:{badge_col};font-weight:600\">{:?} ({:?})</td><td>{} px</td><td>{bound}{:.1}°C</td><td>{gold}</td><td>{:+.1}°C</td><td>{hints}</td></tr>",
+                a.id, a.polarity, a.severity, a.area_px, a.peak_uut_c, a.peak_env_delta_c
             ));
         }
     }
@@ -272,6 +413,10 @@ fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String 
   h1, h2 {{ margin: 0 0 12px 0; }}
   .meta {{ color:#94a3b8; font-size:14px; margin-bottom:16px; }}
   .warn {{ background:#422006; border:1px solid #f59e0b; color:#fde68a; padding:10px 14px; border-radius:6px; margin-bottom:16px; }}
+  .verdict {{ font-size:20px; font-weight:700; padding:12px 14px; border-radius:6px; margin-bottom:16px; border:1px solid; }}
+  .verdict.good {{ background:#052e16; border-color:#22c55e; color:#bbf7d0; }}
+  .verdict.warn {{ background:#422006; border-color:#f59e0b; color:#fde68a; }}
+  .verdict.bad {{ background:#450a0a; border-color:#ef4444; color:#fecaca; }}
   .grid {{ display:grid; grid-template-columns: repeat(2, minmax(300px, 1fr)); gap:16px; margin-bottom:24px; }}
   .card {{ background:#1e293b; border:1px solid #334155; border-radius:8px; padding:12px; }}
   .card img {{ width:100%; height:auto; border-radius:4px; display:block; }}
@@ -289,6 +434,7 @@ fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String 
     Fixed Thermal Scale: <b>{t_min:.1}°C – {t_max:.1}°C</b> |
     Global ΔT Median: <b>{med:+.1}°C</b>
   </div>
+  {verdict_banners}
   {shift_banner}
   {coverage_banner}
   <div class="grid">
@@ -305,6 +451,7 @@ fn build_report_html(report: &AnalysisReport, t_min: f32, t_max: f32) -> String 
 </body>
 </html>
 "#,
+        verdict_banners = verdict_banners(report),
         uut = escape_html(&report.uut_source),
         gold = escape_html(&report.golden_source),
         prof = escape_html(&report.profile_id),
@@ -576,6 +723,7 @@ mod tests {
                 confidence_score: 80.0,
                 passed: true,
                 guidance: vec![],
+                method: Default::default(),
             },
             stats: BoardThermalStats {
                 valid_roi_pixels: 100,
@@ -597,6 +745,7 @@ mod tests {
                 env_delta_max_c: 15.0,
                 global_shift_warning: None,
                 roi_coverage_warning: None,
+                reference_gap_pixels: 0,
             },
             anomalies: vec![ThermalAnomaly {
                 id: 1,
@@ -613,11 +762,83 @@ mod tests {
                 peak_env_delta_c: 15.0,
                 matched_zones: vec![],
                 triage_hints: vec![],
+                at_scale_max: false,
+                no_reference: false,
             }],
             env_delta_map: vec![0.0; 16 * 12],
             raw_delta_map: vec![0.0; 16 * 12],
+            verdict: None,
+            notices: vec![],
         };
         let out = render_overlay_rgb(&base, &report, 16, 12, &profile);
         assert_eq!(out.dimensions(), (64, 48));
+    }
+}
+
+#[cfg(test)]
+mod unchecked_area_tests {
+    use super::*;
+    use crate::align::AlignmentQuality;
+    use crate::analyze::BoardThermalStats;
+    use crate::profile::{AlignmentMode, BoardSide};
+
+    /// A 4x1 report whose right half was not compared.
+    fn half_checked() -> AnalysisReport {
+        let stats: BoardThermalStats = serde_json::from_str(
+            r#"{"valid_roi_pixels":2,"gold_min_c":0,"gold_max_c":0,"gold_median_c":0,"gold_p95_c":0,
+            "uut_min_c":0,"uut_max_c":0,"uut_median_c":0,"uut_p95_c":0,"raw_delta_min_c":0,
+            "raw_delta_median_c":0,"raw_delta_max_c":0,"rel_delta_min_c":0,"rel_delta_max_c":0,
+            "env_delta_min_c":0,"env_delta_max_c":0,"global_shift_warning":null}"#,
+        )
+        .unwrap();
+        AnalysisReport {
+            profile_id: "p".into(),
+            side: BoardSide::Front,
+            golden_source: "g".into(),
+            uut_source: "u".into(),
+            alignment: AlignmentQuality {
+                mode: AlignmentMode::Fixed,
+                raw_matches: 0,
+                inliers: 0,
+                inlier_ratio: 0.0,
+                mean_reproj_err_px: 0.0,
+                scale_factor: 1.0,
+                rotation_deg: 0.0,
+                center_shift_px: 0.0,
+                thermal_polish_px: (0, 0),
+                confidence_score: 90.0,
+                passed: true,
+                guidance: Vec::new(),
+                method: Default::default(),
+            },
+            stats,
+            anomalies: Vec::new(),
+            env_delta_map: vec![0.0; 4],
+            raw_delta_map: vec![0.0, 0.0, f32::NAN, f32::NAN],
+            verdict: None,
+            notices: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn unchecked_pixels_do_not_look_like_no_difference() {
+        let report = half_checked();
+        let map = render_delta_map_image(&report, 4, 1, 20.0, 4);
+        let no_difference = diverging_lut(0.0);
+        assert_eq!(*map.get_pixel(1, 1), no_difference);
+        let unchecked = map.get_pixel(13, 1).0;
+        assert!(unchecked[0] >= 80 && unchecked[0] == unchecked[2], "{unchecked:?}");
+
+        let base = RgbImage::from_pixel(16, 4, Rgb([200, 40, 40]));
+        let blend = render_heat_blend_rgb(&base, &report, 4, 1);
+        assert_eq!(*blend.get_pixel(1, 1), Rgb([200, 40, 40]));
+        assert_ne!(*blend.get_pixel(13, 1), Rgb([200, 40, 40]));
+    }
+
+    #[test]
+    fn report_without_a_pixel_total_still_derives_clear() {
+        let report = half_checked();
+        assert_eq!(report.stats.total_roi_pixels, 0);
+        assert_eq!(report.effective_verdict(), Verdict::Clear);
     }
 }

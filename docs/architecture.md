@@ -45,7 +45,7 @@ Operators select either **Fixed** or **Handheld** mode per capture session:
 ### Mode B: Handheld Mode (Guided Alignment & Auto-Capture Ready)
 - **Core Problem Solved:** Handheld captures drift in X/Y/rotation and **distance**, which alters close-range parallax between the FLIR C5's offset IR and RGB lenses.
 - **Software Workflow:**
-  1. **Guidance & Distance Lock:** Computes scale ratio, center shift, and rotation from feature matching; outputs live directional cues (e.g., *"Move closer (+6%)"*, *"Shift right"*, *"Locked — ready"*). Locking scale within `±3%` stabilizes close-range parallax.
+  1. **Guidance & Distance Lock:** Computes scale ratio, center shift, and rotation from feature matching; outputs live directional cues (e.g., *"Move closer (+6%)"*, *"Shift camera right"*, *"Locked — ready"*). Locking scale within `±3%` stabilizes close-range parallax.
   2. **Quality Gate & Burst Selection (Live Mode):** When connected to a live stream, triggers automatically once alignment confidence, scale, tilt, and sharpness pass for ~300 ms, selecting the sharpest frame from a short burst.
   3. **Post-Capture R-JPEG Mode (FLIR C5):** Applies percentile contrast normalization + RootSIFT (`mutual: true`, automatic `mutual: false` fallback) + RANSAC homography with wider handheld tolerances (`scale` in `0.85..1.18`, `center_shift <= 120 px`, `reproj_err <= 2.5 px`), plus a manual 4-corner fallback in the UI if a heavily charred board fails auto-registration.
 
@@ -73,8 +73,11 @@ For each valid ROI pixel `(x, y)` and `spatial_tolerance_px = r` (default `1`, i
    - If `val > g_max` → `val - g_max`
    - If `val < g_min` → `val - g_min`
    - Otherwise → `0.0`
-4. Classify **Hot** pixels (`env_abs >= hot_abs_delta_c` OR `env_rel >= hot_rel_delta_c` OR `uut >= max_temp_alarm_c`) and **Cold** pixels (`env_abs <= cold_abs_delta_c` OR `env_rel <= cold_rel_delta_c`) separately via 8-connected components, filtering noise blobs `< min_blob_pixels`.
-5. **Front/Back Through-Board Correlation:** Mirrors back-side normalized X (`1.0 - x`) onto front-side coordinates to link through-board hotspots (e.g., an overloaded IC heating both sides of the PCB).
+4. Classify **Hot** pixels (`env_abs >= hot_abs_delta_c` OR `env_rel >= hot_rel_delta_c` OR `uut >= max_temp_alarm_c`) and **Cold** pixels (`env_abs <= cold_abs_delta_c` OR `env_rel <= cold_rel_delta_c`). The absolute limits keep working on a board that is shifted as a whole. A pixel that satisfies both is decided by the median-relative value (Hot if `env_rel >= hot_rel_delta_c`, otherwise Cold); the alarm temperature always counts as Hot. Pixels at the top of a calibrated-video scale are never Cold.
+5. Group each polarity into 8-connected components and drop those `< min_blob_pixels`. In calibrated video, a component of pixels at the top of the scale is a Hot suspect unless the reference is at the top there too.
+6. A finding's `ΔT` is the largest deviation in the component. Capture and reference temperatures are read at a single pixel: the hottest one (Hot) or the most deviating one (Cold).
+7. Derive the verdict: **Not checked** when less than half of the board area could be compared (suspects still count if alignment passed), then **Weak** when alignment did not pass, then **Suspects** or **Clear**. Notices qualify the result: reference gaps, differing emissivity or reflected temperature, readings at the scale top, and a board not verified because only temperatures were compared.
+8. **Front/Back Through-Board Correlation:** Mirrors back-side normalized X (`1.0 - x`) onto front-side coordinates to link through-board hotspots (e.g., an overloaded IC heating both sides of the PCB).
 
 ---
 

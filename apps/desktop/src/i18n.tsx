@@ -52,6 +52,12 @@ export function formatGuidance(lines: string[], locale: Locale): string[] {
     if (line === "Fixed-stand thermal alignment applied") {
       return "Применено совмещение по тепловому изображению (штатив)";
     }
+    if (line.startsWith("The photos did not match")) {
+      return "Фотографии не совпали: плата и сторона не подтверждены (сравнение только по температуре)";
+    }
+    if (line.startsWith("Thermal alignment did not settle")) {
+      return "Совмещение по тепловому изображению не сошлось: сдвиньте плату на штативе ближе к её положению на эталоне";
+    }
     if (line.startsWith("Align board inside frame — searching")) {
       return "Поместите плату в кадр — поиск ключевых точек...";
     }
@@ -61,6 +67,11 @@ export function formatGuidance(lines: string[], locale: Locale): string[] {
     if (line.startsWith("Hold steady")) {
       return "Держите камеру ровнее — расчёт положения...";
     }
+    if (line === "Shift camera left (or board right)") return "Сдвиньте камеру влево (или плату вправо)";
+    if (line === "Shift camera right (or board left)") return "Сдвиньте камеру вправо (или плату влево)";
+    if (line === "Shift camera up (or board down)") return "Сдвиньте камеру вверх (или плату вниз)";
+    if (line === "Shift camera down (or board up)") return "Сдвиньте камеру вниз (или плату вверх)";
+    // Reports saved by earlier versions
     if (line === "Shift board/camera left") return "Сдвиньте камеру/плату влево";
     if (line === "Shift board/camera right") return "Сдвиньте камеру/плату вправо";
     if (line === "Shift board/camera up") return "Сдвиньте камеру/плату вверх";
@@ -79,6 +90,46 @@ export function formatGuidance(lines: string[], locale: Locale): string[] {
   });
 }
 
+/** Reasons the Rust side gives in English, shown after one of our own sentences. */
+const REASONS: [RegExp, string][] = [
+  [
+    /would mirror or badly distort/,
+    "С такими углами снимок был бы отражён или сильно искажён: отметьте одни и те же четыре угла в одном порядке на обеих картинках.",
+  ],
+  [/collinear or degenerate/, "Точки совпадают или лежат на одной прямой: отметьте четыре разных угла."],
+  [/^This result has been replaced or the board has changed/, "Этот результат заменён, или плата изменилась. Проверьте снимок ещё раз."],
+  [
+    /^The reference or board settings changed during the inspection/,
+    "Во время проверки изменились эталон или настройки платы. Проверьте снимок ещё раз.",
+  ],
+  [/^The folder was removed or renamed/, "Папку удалили или переименовали."],
+  [/^It was replaced by another folder/, "Её заменили другой папкой с тем же именем."],
+  [/^It has not been reachable/, "Она недоступна уже 15 секунд."],
+  [/^It could not be told whether this file is new/, "Не удалось понять, новый ли это файл. Если он нужен, импортируйте его из списка."],
+  [
+    /^The camera is not reachable/,
+    "Камера недоступна. Автоимпорт продолжится, когда она снова подключится.",
+  ],
+  [
+    /^Another camera is connected now/,
+    "Подключена другая камера. Снимки, которые на ней уже есть, не импортируются — только новые.",
+  ],
+  [/^The selected device is not a FLIR camera/, "Выбранное устройство — не камера FLIR."],
+  [/^The watch failed unexpectedly/, "Внутренняя ошибка."],
+  [/^camera device not found/, "Камера не найдена."],
+  [/^Tried 3 times: /, "Три попытки не удались: "],
+  [/^Watching it failed: /, "Сбой слежения: "],
+  [/^The files on the camera cannot be read \(/, "Файлы на камере не читаются ("],
+];
+
+export function formatReason(message: string, locale: Locale): string {
+  if (locale === "en") return message;
+  const hit = REASONS.find(([re]) => re.test(message));
+  if (!hit) return message;
+  // Texts that end in ": " or "(" are followed by details from the system, kept as they are.
+  return /[(\s]$/.test(hit[1]) ? message.replace(hit[0], hit[1]) : hit[1];
+}
+
 export function formatAnomalyHints(
   a: ThermalAnomaly,
   medianDelta: number,
@@ -86,15 +137,23 @@ export function formatAnomalyHints(
 ): string[] {
   if (locale === "en") return a.triage_hints;
   const sign = a.peak_env_delta_c >= 0 ? "+" : "";
+  const atLeast = a.at_scale_max ? "≥ " : "";
   if (a.polarity === "hot") {
+    // The hottest pixel and the largest difference can be two different spots.
+    const over = a.peak_env_delta_c > 0 ? ` (до ${sign}${a.peak_env_delta_c.toFixed(1)}°C выше эталона)` : "";
     return [
-      `Горячая точка ${a.peak_uut_c.toFixed(1)}°C (${sign}${a.peak_env_delta_c.toFixed(1)}°C от эталона).`,
+      a.no_reference
+        ? `Горячая точка ${atLeast}${a.peak_uut_c.toFixed(1)}°C: выше аварийной температуры ${a.peak_gold_c.toFixed(1)}°C. В эталоне здесь нет температур.`
+        : `Горячая точка ${atLeast}${a.peak_uut_c.toFixed(1)}°C${over}.`,
+      ...(a.at_scale_max
+        ? ["Показание на верхней границе шкалы: деталь может быть намного горячее. Переснимите с более высоким максимумом шкалы."]
+        : []),
       "Проверьте сопротивление на землю соседней шины (исключите пробой MLCC или КЗ нагрузки перед заменой греющейся ИС/стабилизатора).",
       "Уточните, является ли нагрев первичным дефектом или следствием ограничения тока.",
     ];
   }
   const hints = [
-    `Холодная зона ${a.peak_uut_c.toFixed(1)}°C (${sign}${a.peak_env_delta_c.toFixed(1)}°C ниже эталона).`,
+    `Холодная зона ${atLeast}${a.peak_uut_c.toFixed(1)}°C (до ${sign}${a.peak_env_delta_c.toFixed(1)}°C относительно эталона).`,
     "Проверьте входное/выходное напряжение шины, предохранители, сигналы EN и затворы MOSFET.",
   ];
   if (medianDelta < -3.0) {

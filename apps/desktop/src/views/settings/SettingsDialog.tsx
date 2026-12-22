@@ -1,24 +1,26 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "../../api";
 import { useI18n, type Locale } from "../../i18n";
-import { contrastHex } from "../../theme/color";
+import { contrastFixes } from "../../theme/contrast";
 import { builtinById } from "../../theme/builtin";
 import type { ThemeDef } from "../../theme/types";
-import type { UpdateCheckResult } from "../../types";
+import { updates, useUpdates } from "../../state/UpdateChip";
+import type { ReleaseEntry } from "../../types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { useStrings } from "../../useStrings";
-import { Button, ConfirmDialog, Dialog, Icon, IconButton, Segmented, Spinner, useToast } from "../../ui";
+import { Button, ConfirmDialog, Dialog, Icon, IconButton, Segmented, Spinner, Switch, useToast } from "../../ui";
 import { cx } from "../../ui/cx";
 import { resolveColors } from "./resolve";
 import styles from "./SettingsDialog.module.css";
 import { strings } from "./strings";
 import { ThemeThumb } from "./ThemeThumb";
+import { isAheadOfRelease } from "./version";
 
 export interface SettingsDialogProps {
+  /** Open at the update that was found. */
+  showUpdates?: boolean;
   onClose(): void;
 }
-
-const LOW_CONTRAST = 4.5;
 
 const LANGUAGES = [
   { value: "en" as const, label: "English" },
@@ -57,7 +59,7 @@ function copyOf(active: ThemeDef, suffix: string): ThemeDef {
 }
 
 /** Rendered only while open. */
-export function SettingsDialog({ onClose }: SettingsDialogProps) {
+export function SettingsDialog({ showUpdates = false, onClose }: SettingsDialogProps) {
   const s = useStrings(strings);
   const { locale, setLocale } = useI18n();
   const theme = useTheme();
@@ -66,7 +68,12 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
   const [removing, setRemoving] = useState<ThemeDef | null>(null);
   const [appVer, setAppVer] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const { result: found, checkOnLaunch } = useUpdates();
+  /** A check at launch is shown only if it found something; "up to date" answers a click. */
+  const [asked, setAsked] = useState(false);
+  const updateResult = asked || found?.status === "update_available" ? found : null;
+  const [older, setOlder] = useState<ReleaseEntry[] | "loading" | { error: string } | null>(null);
+  const updatesSection = useRef<HTMLElement>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const group = useRef<HTMLDivElement>(null);
   const headingId = useId();
@@ -83,6 +90,12 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!showUpdates) return;
+    updatesSection.current?.scrollIntoView({ block: "center" });
+    updatesSection.current?.querySelector<HTMLElement>("[data-update-action]")?.focus();
+  }, [showUpdates]);
 
   const items: { id: string }[] = [
     { id: "system" },
@@ -160,14 +173,23 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
     setCheckingUpdate(true);
     setUpdateError(null);
     try {
-      const res = await api.checkForUpdates();
-      setUpdateResult(res);
+      const res = await updates.check();
+      setAsked(true);
       setAppVer(res.current_version);
     } catch (e) {
-      setUpdateResult(null);
+      setAsked(false);
       setUpdateError(messageOf(e));
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const loadOlder = async () => {
+    setOlder("loading");
+    try {
+      setOlder(await api.listReleases());
+    } catch (e) {
+      setOlder({ error: messageOf(e) });
     }
   };
 
@@ -204,7 +226,7 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
               />
               {[...theme.builtin, ...theme.installed].map((def) => {
                 const isInstalled = theme.installed.includes(def);
-                const low = contrastHex(def.colors.text, def.colors.background) < LOW_CONTRAST;
+                const low = Object.keys(contrastFixes(def)).length > 0;
                 return (
                   <ThemeOption
                     key={def.id}
@@ -256,7 +278,7 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
             />
           </section>
 
-          <section className={styles.section}>
+          <section ref={updatesSection} className={styles.section}>
             <div className={styles.updateHead}>
               <div className={styles.updateTitleWrap}>
                 <h3 className={styles.heading}>{s.updates}</h3>
@@ -276,7 +298,9 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
 
             {updateResult && updateResult.status === "up_to_date" && (
               <p className={styles.updateStatus} role="status">
-                {s.upToDate(updateResult.latest_version ?? updateResult.current_version)}
+                {isAheadOfRelease(updateResult.current_version, updateResult.latest_version)
+                  ? s.aheadOfRelease(updateResult.current_version, updateResult.latest_version!)
+                  : s.upToDate(updateResult.current_version)}
               </p>
             )}
 
@@ -308,6 +332,7 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
                 <div className={styles.updateActions}>
                   {updateResult.download_url && (
                     <Button
+                      data-update-action
                       variant="primary"
                       size="sm"
                       title={updateResult.asset_name ?? undefined}
@@ -318,6 +343,7 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
                   )}
                   {updateResult.release_url && (
                     <Button
+                      data-update-action
                       variant={updateResult.download_url ? "ghost" : "primary"}
                       size="sm"
                       onClick={() => void openRelease(updateResult.release_url!)}
@@ -328,6 +354,24 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
                 </div>
               </div>
             )}
+
+            <div className={styles.updateRow}>
+              <Switch checked={checkOnLaunch} onChange={updates.setCheckOnLaunch} label={s.checkOnLaunch} />
+              <p className={styles.updateMeta}>{s.checkOnLaunchHint}</p>
+            </div>
+
+            <div className={styles.updateRow}>
+              {!Array.isArray(older) && (
+                <Button variant="ghost" size="sm" disabled={older === "loading"} onClick={() => void loadOlder()}>
+                  {older === "loading" && <Spinner size={14} />}
+                  {older === "loading" ? s.olderLoading : s.olderVersions}
+                </Button>
+              )}
+              {older && typeof older === "object" && !Array.isArray(older) && (
+                <p className={cx(styles.updateStatus, styles.updateErr)} role="status">{s.olderFailed} {older.error}</p>
+              )}
+              {Array.isArray(older) && <OlderVersions list={older} onOpen={(url) => void openRelease(url)} />}
+            </div>
           </section>
 
           <section className={cx(styles.section, styles.language)}>
@@ -348,6 +392,37 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
         />
       )}
     </>
+  );
+}
+
+function OlderVersions({ list, onOpen }: { list: ReleaseEntry[]; onOpen(url: string): void }) {
+  const s = useStrings(strings);
+  const { locale } = useI18n();
+  if (list.length === 0) return <p className={styles.updateStatus} role="status">{s.olderNone}</p>;
+  const portable = list.some((r) => r.asset_name?.toLowerCase().endsWith("portable.zip"));
+  return (
+    <div className={styles.updateBox} data-testid="older-versions">
+      <p className={styles.olderNote}>{s.olderKeeps}</p>
+      <p className={styles.olderNote}>{portable ? s.olderPortable : s.olderInstall}</p>
+      <ul className={styles.older}>
+        {list.map((r) => (
+          <li key={r.version}>
+            <span className={styles.updateTitle}>{r.version}</span>
+            <span className={styles.updateMeta}>
+              {[formatDate(r.published_at, locale), r.current && s.installedVersion].filter(Boolean).join(" · ")}
+            </span>
+            <Button
+              size="sm"
+              title={r.asset_name ?? undefined}
+              aria-label={r.download_url ? s.downloadVersion(r.version) : s.viewVersion(r.version)}
+              onClick={() => onOpen(r.download_url ?? r.release_url)}
+            >
+              {r.download_url ? s.downloadUpdate : s.viewRelease}
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

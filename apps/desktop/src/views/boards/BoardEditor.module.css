@@ -94,6 +94,7 @@
   text-align: left;
 }
 .rowLabel:focus-visible { outline-offset: 0; }
+.useFront { align-self: flex-start; }
 .rowNote { color: var(--muted); font-size: var(--fs-sm); }
 
 .rename {
@@ -140,3 +141,22 @@
 }
 .refGuideTitle { font-weight: 600; font-size: var(--fs-sm); }
 .refGuideSteps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--s1); font-size: var(--fs-sm); }
+
+/* A capture that would replace a reference */
+.offer {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.note { margin-top: calc(var(--s3) * -1); color: var(--warn); font-size: var(--fs-sm); }
+.changed {
+  margin-left: var(--s2);
+  color: var(--warn);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+}

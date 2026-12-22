@@ -31,4 +31,27 @@
 }
 .chip:hover { background: var(--hover); }
 .chip svg { color: var(--muted); flex: none; }
+.chipPair {
+  display: inline-flex;
+  max-width: 280px;
+  height: 28px;
+  border: 1px solid var(--accent);
+  border-radius: 99px;
+  background: var(--raised);
+}
+.chipMain, .chipClose {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 400 var(--fs-sm) / 1 var(--font);
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--dur) var(--ease);
+}
+.chipMain { padding: 0 var(--s1) 0 var(--s3); border-radius: 99px 0 0 99px; }
+.chipClose { flex: none; padding: 0 var(--s2) 0 var(--s1); border-radius: 0 99px 99px 0; }
+.chipClose svg { color: var(--muted); }
+.chipMain:hover, .chipClose:hover { background: var(--hover); }
 .chipText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

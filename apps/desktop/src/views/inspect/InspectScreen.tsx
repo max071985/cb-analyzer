@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { safeFileStem, saveCanvasSnapshot } from "../../snapshot";
+import { alignPictures } from "../../state/results";
 import { hasReference, otherSide, resultKey } from "../../state/session";
 import { useSessionState, useStore } from "../../state/SessionProvider";
-import type { InspectionPayload } from "../../types";
+import { strings as shellStrings } from "../../state/strings";
+import type { BoardSide, InspectionPayload } from "../../types";
 import { useToast } from "../../ui";
 import { useStrings } from "../../useStrings";
 import { CalibratedCaptureDialog } from "../live/CalibratedCaptureDialog";
@@ -43,11 +45,14 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
   const pending = st.pending[key];
   const error = st.errors[key];
   const rid = payload ? `${key}#${serial(payload)}` : "";
+  const stale = !!payload && !!st.stale[key];
+  const shellS = useStrings(shellStrings);
 
   const [layer, setLayer] = useState<Layer>("heat");
   const [sel, setSel] = useState<{ rid: string; id: number } | null>(null);
   const [hoverId, setHoverId] = useState<number | null>(null);
-  const [aligning, setAligning] = useState<string | null>(null);
+  /** Align by hand, pinned to the result it was opened on. */
+  const [aligning, setAligning] = useState<{ payload: InspectionPayload; boardId: string; side: BoardSide } | null>(null);
   const [want, setWant] = useState<{ key: string; id: number } | null>(null);
   /** Which camera capture method is open: the snapshot/USB-import dialog or calibrated video. */
   const [camera, setCamera] = useState<null | "snapshot" | "calibrated">(null);
@@ -65,6 +70,19 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
       toast.show({ tone: "error", message: s.snapshotFailed(msg) });
     }
   }, [rec, side, layer, s, toast]);
+
+  // Corners must never land on another capture: close as soon as that result is gone.
+  useEffect(() => {
+    if (!aligning) return;
+    const k = resultKey(aligning.boardId, aligning.side);
+    if (st.results[k] === aligning.payload && !st.stale[k]) return;
+    setAligning(null);
+    toast.show({ tone: "error", message: shellS.manualReplaced });
+  }, [aligning, st.results, st.stale, toast, shellS]);
+
+  const openAlign = () => {
+    if (rec && payload && !stale) setAligning({ payload, boardId: id, side });
+  };
 
   // finding to open on arrival after "Also on the back: no. 2"
   useEffect(() => {
@@ -88,7 +106,7 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
     if (e.ctrlKey || e.metaKey) {
       if (e.code === "KeyE" && payload && !pending) {
         e.preventDefault();
-        void store.exportReport();
+        if (!stale) void store.exportReport();
       } else if (e.code === "KeyS" && payload && !pending) {
         e.preventDefault();
         void saveSnapshot();
@@ -135,9 +153,9 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
     camera === "snapshot" ? (
       <CameraSnapshotDialog
         defaultStem={stem}
-        onImportCapture={(path) => {
+        onImportCapture={(path, target) => {
           setCamera(null);
-          store.inspectPath(path);
+          store.inspectPath(path, { target });
         }}
         onClose={() => setCamera(null)}
       />
@@ -146,9 +164,9 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
         defaultStem={stem}
         asReference={!hasReference(rec, side)}
         reference={{ profileId: id, side, file: side === "front" ? rec.golden_front_file : rec.golden_back_file }}
-        onImportCapture={(path, scale) => {
+        onImportCapture={(path, scale, target) => {
           setCamera(null);
-          store.inspectPath(path, { scale });
+          store.inspectPath(path, { scale, target });
         }}
         onClose={() => setCamera(null)}
       />
@@ -159,9 +177,24 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
   const guide = error ? captureGuide(error.message, locale, { mode: error.mode, hasPath: !!error.path }) : null;
   // A poor match is a warning over the view from before the capture, not an error screen.
   const poorMatch = !!error && !pending && guide?.id === "poorMatch";
+  // keyed, so an open dialog keeps its corners when the screen behind it changes
   const overlays = (
-    <>
+    <Fragment key="overlays">
       {cameraDialog}
+      {aligning && (
+        <ManualAlign
+          {...alignPictures(aligning.payload)}
+          onClose={() => setAligning(null)}
+          onApply={(u, g) => {
+            setAligning(null);
+            store.runManual(
+              { boardId: aligning.boardId, side: aligning.side, inspectionId: aligning.payload.inspection_id },
+              u,
+              g,
+            );
+          }}
+        />
+      )}
       {poorMatch && error && guide && (
         <PoorMatchDialog
           guide={guide}
@@ -170,7 +203,7 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
           onCancel={() => store.cancelPoorMatch(id, side)}
         />
       )}
-    </>
+    </Fragment>
   );
 
   if (error && guide && !pending && !poorMatch) {
@@ -180,7 +213,9 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
           kind={error.kind}
           message={error.message}
           guide={guide}
+          timedOut={error.timedOut}
           onChoose={choose}
+          onRetry={error.path && error.kind !== "align" ? () => store.retryCapture(id, side) : undefined}
           onBack={payload ? () => store.dismissError(id, side) : undefined}
           onRetryStand={() => store.retryInStand(id, side)}
           onOpenCamera={openSnapshot}
@@ -231,14 +266,18 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
   const otherKey = resultKey(id, other);
   const canJumpOther = hasReference(rec, other) && !st.results[otherKey];
 
+  // the settings this result was made with, which may no longer be the board's
+  const used = st.origins[key]?.profile ?? rec.profile;
+
   return (
-    <div className={styles.screen} data-testid="state-result" data-rid={rid}>
+    <div className={styles.screen} data-testid="state-result" data-rid={rid} data-stale={stale ? "" : undefined}>
       <div className={styles.stageCol}>
         <ResultViewer
           ref={viewerRef}
           key={rid}
           payload={payload}
-          zones={rec.profile.functional_zones}
+          zones={used.functional_zones}
+          profile={used}
           side={side}
           layer={layer}
           onLayerChange={setLayer}
@@ -271,7 +310,9 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
           watching={watching}
           otherSide={canJumpOther ? { side: other, pending: !!st.pending[otherKey] } : null}
           onNext={choose}
-          onAlign={() => setAligning(rid)}
+          onAlign={openAlign}
+          stale={stale}
+          onReinspect={st.origins[key] ? () => store.reinspect(id, side) : undefined}
           onExport={() => void store.exportReport()}
           onSaveSnapshot={() => void saveSnapshot()}
           onOpenCamera={openSnapshot}
@@ -283,17 +324,6 @@ export function InspectScreen({ onNewBoard }: InspectScreenProps) {
         />
       </div>
 
-      {aligning === rid && (
-        <ManualAlign
-          captureUrl={payload.uut_fov_rgb_url}
-          referenceUrl={payload.golden_fov_rgb_url}
-          onClose={() => setAligning(null)}
-          onApply={(u, g) => {
-            setAligning(null);
-            store.runManual(u, g);
-          }}
-        />
-      )}
       {overlays}
     </div>
   );

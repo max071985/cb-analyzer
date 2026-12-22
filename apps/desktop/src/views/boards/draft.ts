@@ -15,8 +15,10 @@ export function newZoneId(prefix: "zone" | "mask"): string {
   return `${prefix}-${Date.now().toString(36)}-${counter.toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 }
 
+/** The random part matters: an import matches boards by this ID. */
 export function newBoardId(): string {
-  return `board-${Date.now().toString(36)}`;
+  const random = crypto.getRandomValues(new Uint32Array(2));
+  return `board-${Date.now().toString(36)}-${Array.from(random, (n) => n.toString(36)).join("")}`;
 }
 
 export function blankProfile(): BoardProfile {
@@ -47,7 +49,25 @@ export function blankProfile(): BoardProfile {
 
 /** What is sent to the backend: the draft with a trimmed name and revision. */
 export function toSave(p: BoardProfile): BoardProfile {
-  return { ...p, name: p.name.trim(), revision: p.revision.trim() };
+  const { board_roi_back: back, ...rest } = p;
+  const own = back && !sameRect(back, p.board_roi) ? { board_roi_back: back } : {};
+  return { ...rest, ...own, name: p.name.trim(), revision: p.revision.trim() };
+}
+
+const sameRect = (a: RectNorm, b: RectNorm) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+
+/** The board area inspected on a side: the back uses the front's until it has its own. */
+export function roiOf(p: BoardProfile, side: BoardSide): RectNorm {
+  return (side === "back" && p.board_roi_back) || p.board_roi;
+}
+
+/**
+ * Changes one side's board area. A back that is in use keeps the area it had when the front's
+ * changes; one without a reference goes on following the front.
+ */
+export function setRoi(p: BoardProfile, side: BoardSide, rect: RectNorm, backInUse: boolean): BoardProfile {
+  if (side === "back") return { ...p, board_roi_back: rect };
+  return { ...p, board_roi: rect, board_roi_back: p.board_roi_back ?? (backInUse ? p.board_roi : null) };
 }
 
 export function snapshot(p: BoardProfile): string {
@@ -58,14 +78,8 @@ export function keyOf(kind: "roi" | "zone" | "mask", id?: string): ZoneKey {
   return kind === "roi" ? "roi" : (`${kind}:${id}` as ZoneKey);
 }
 
-export function rectOf(p: BoardProfile, key: ZoneKey): RectNorm | null {
-  if (key === "roi") return p.board_roi;
-  const list = key.startsWith("zone:") ? p.functional_zones : p.exclusion_zones;
-  return list.find((z) => z.id === key.slice(5))?.rect ?? null;
-}
-
-export function setRect(p: BoardProfile, key: ZoneKey, rect: RectNorm): BoardProfile {
-  if (key === "roi") return { ...p, board_roi: rect };
+/** Moves a component or an ignored area; the board area goes through `setRoi`. */
+export function setRect(p: BoardProfile, key: Exclude<ZoneKey, "roi">, rect: RectNorm): BoardProfile {
   const id = key.slice(5);
   const patch = (z: BoardZone) => (z.id === id ? { ...z, rect } : z);
   return key.startsWith("zone:")

@@ -129,4 +129,10 @@
   max-height: 140px;
   overflow-y: auto;
 }
+.updateRow { margin-top: var(--s3); }
+.updateRow .updateMeta { margin-top: var(--s1); }
+.olderNote { font-size: var(--fs-sm); color: var(--text); }
+.older { margin: 0; padding: 0; list-style: none; }
+.older li { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) 0; border-top: 1px solid var(--line); }
+.older li .updateMeta { flex: 1; }
 .updateActions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s1); }

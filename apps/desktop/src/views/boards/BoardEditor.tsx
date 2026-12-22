@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "re
 import { api } from "../../api";
 import { renderBoardPreviewSnapshot, safeFileStem, saveCanvasSnapshot } from "../../snapshot";
 import { useStore } from "../../state/SessionProvider";
+import { cameraWatch, useCameraWatch } from "../../state/cameraWatch";
 import { Button, ConfirmDialog, Dialog, Field, Icon, IconButton, NumberInput, Segmented, Select, Spinner, TextInput, useToast } from "../../ui";
 import { cx } from "../../ui/cx";
 import { useI18n } from "../../i18n";
@@ -12,7 +13,10 @@ import { captureGuide } from "../inspect/guide";
 import { CalibratedCaptureDialog } from "../live/CalibratedCaptureDialog";
 import { CameraSnapshotDialog } from "../live/CameraSnapshotDialog";
 import styles from "./BoardEditor.module.css";
-import { blankProfile, keyOf, newZoneId, refFilesOf, setRect, snapshot, toSave, type RefFiles, type Tool, type ZoneKey } from "./draft";
+import { blankProfile, keyOf, newZoneId, refFilesOf, roiOf, setRect, setRoi, snapshot, toSave, type RefFiles, type Tool, type ZoneKey } from "./draft";
+import { ReferenceInbox, type Arrival, type Offers } from "./inbox";
+import { LimitInput } from "./LimitInput";
+import { absoluteBase, absoluteDecides, hasAdvancedChanges, LIMITS, setMainLimit, type End } from "./limits";
 import { errText, strings } from "./strings";
 import { ZoneStage, type StageShape, type ZoneStageHandle } from "./ZoneStage";
 
@@ -74,6 +78,13 @@ export function BoardEditor({
   /** The last reference that could not be added, shown with steps to fix it. */
   const [refError, setRefError] = useState<{ side: BoardSide; message: string } | null>(null);
   const [savingSnap, setSavingSnap] = useState(false);
+  /** Captures waiting for "Replace or keep?". */
+  const [offers, setOffers] = useState<Offers>({});
+  const [absBase, setAbsBase] = useState(() => absoluteBase(first.thresholds));
+  const [advancedOpen, setAdvancedOpen] = useState(
+    () => hasAdvancedChanges(first) || absoluteDecides(first.thresholds, "hot") || absoluteDecides(first.thresholds, "cold"),
+  );
+  const watching = useCameraWatch().status === "watching" || !!watchDir;
 
   const busyRef = useRef<Busy>(null);
   busyRef.current = busy;
@@ -99,7 +110,9 @@ export function BoardEditor({
     setRefFiles((r) => {
       const front = r.front ?? recFront;
       const back = r.back ?? recBack;
-      return front === r.front && back === r.back ? r : { front, back };
+      if (front === r.front && back === r.back) return r;
+      refFilesRef.current = { front, back };
+      return refFilesRef.current;
     });
   }, [recId, recFront, recBack]);
 
@@ -159,9 +172,11 @@ export function BoardEditor({
     setSelected((cur) => (cur === key ? null : cur));
   };
 
+  const changeRoi = (rect: RectNorm) => setDraft((d) => setRoi(d, side, rect, !!refFiles.back));
+
   const create = (kind: "roi" | "zone" | "mask", rect: RectNorm) => {
     if (kind === "roi") {
-      setDraft((d) => ({ ...d, board_roi: rect }));
+      changeRoi(rect);
       setSelected("roi");
       return;
     }
@@ -181,10 +196,11 @@ export function BoardEditor({
     setSelected(keyOf(kind, id));
   };
 
+  const backHasOwnArea = !!toSave(draft).board_roi_back;
   const components = draft.functional_zones.filter((z) => z.side === side);
   const ignored = draft.exclusion_zones.filter((z) => z.side === side);
   const shapes: StageShape[] = [
-    { key: "roi", kind: "roi", label: s.boardArea, rect: draft.board_roi },
+    { key: "roi", kind: "roi", label: s.boardArea, rect: roiOf(draft, side) },
     ...components.map((z): StageShape => ({ key: keyOf("zone", z.id), kind: "zone", label: z.name, rect: z.rect })),
     ...ignored.map((z): StageShape => ({ key: keyOf("mask", z.id), kind: "mask", label: s.ignorePrefix + z.name, rect: z.rect })),
   ];
@@ -200,6 +216,8 @@ export function BoardEditor({
   const save = async () => {
     const p = toSave(draftRef.current);
     if (!p.name || busy) return;
+    // Set at once: a capture arriving before the next render has to wait.
+    busyRef.current = "save";
     setBusy("save");
     try {
       const rec = await api.saveProfile(p);
@@ -208,6 +226,9 @@ export function BoardEditor({
       onClose();
     } catch (e) {
       toast.show({ message: s.saveFailed(errText(e)), tone: "error" });
+      // Only now: after a successful save the editor is closing and must not start an upload.
+      busyRef.current = null;
+      void inbox.pump();
     } finally {
       setBusy(null);
     }
@@ -215,7 +236,7 @@ export function BoardEditor({
 
   const uploadReferenceFromPath = useCallback(
     async (picked: string, target: BoardSide, scale?: UvcScale) => {
-      if (busyRef.current) return;
+      busyRef.current = "reference";
       setBusy("reference");
       try {
         const id = draftRef.current.id;
@@ -234,6 +255,7 @@ export function BoardEditor({
         // Only the reference changed in the database: keep the draft the user is editing.
         const fileName = (target === "front" ? payload.record.golden_front_file : payload.record.golden_back_file) ?? picked;
         if (scale) rememberReferenceScale(id, target, fileName, scale);
+        refFilesRef.current = { ...refFilesRef.current, [target]: fileName };
         setRefFiles((r) => ({ ...r, [target]: fileName }));
         setPreviews((m) => ({ ...m, [target]: { file: fileName, payload } }));
         setLoadError(null);
@@ -245,19 +267,55 @@ export function BoardEditor({
         setRefError({ side: target, message });
         toast.show({ message: s.refFailedTitle, tone: "error" });
       } finally {
+        busyRef.current = null;
         setBusy(null);
       }
     },
     [onReferenceChanged, onSaved, s, toast],
   );
 
-  // While BoardEditor is open, route watched-folder captures to the active side's reference.
+  const uploadRef = useRef(uploadReferenceFromPath);
+  uploadRef.current = uploadReferenceFromPath;
+  const sRef = useRef(s);
+  sRef.current = s;
+  const [inbox] = useState(
+    () =>
+      new ReferenceInbox({
+        hasReference: (x) => !!refFilesRef.current[x],
+        busy: () => busyRef.current !== null,
+        upload: (a) => uploadRef.current(a.path, a.side, a.scale),
+        // "error" stays up longer, which a file path needs.
+        unused: (a) => toast.show({ message: sRef.current.notUsed(a.fileName, a.path), tone: "error" }),
+        changed: setOffers,
+      }),
+  );
   useEffect(() => {
-    store.setFileInterceptor((path) => {
-      void uploadReferenceFromPath(path, sideRef.current);
+    inbox.open();
+    return () => inbox.close();
+  }, [inbox]);
+
+  const take = useCallback(
+    (path: string, target: BoardSide, chosen: boolean, scale?: UvcScale) => {
+      const fileName = path.split(/[\\/]+/).pop() || path;
+      inbox.arrive({ path, fileName, side: target, chosen, scale } satisfies Arrival);
+    },
+    [inbox],
+  );
+
+  // While BoardEditor is open, captures from the watched folder and the camera watch come here,
+  // for the side showing when they arrive.
+  useEffect(() => {
+    store.setFileInterceptor((path) => take(path, sideRef.current, false));
+    const camera = cameraWatch.register({
+      importer: false,
+      target: () => ({ boardId: draftRef.current.id, side: sideRef.current }),
+      deliver: (e, target) => take(e.local_path, target?.side ?? sideRef.current, false),
     });
-    return () => store.setFileInterceptor(null);
-  }, [store, uploadReferenceFromPath]);
+    return () => {
+      store.setFileInterceptor(null);
+      camera.remove();
+    };
+  }, [store, take]);
 
   const chooseCapture = async () => {
     if (busy) return;
@@ -270,7 +328,27 @@ export function BoardEditor({
       return;
     }
     if (!picked) return;
-    await uploadReferenceFromPath(picked, target);
+    take(picked, target, true);
+  };
+
+  const setMain = (end: End, n: number | null) => {
+    if (n !== null) setDraft((d) => ({ ...d, thresholds: setMainLimit(d.thresholds, end, n, absBase) }));
+  };
+  const setAbsolute = (end: End, n: number | null) => {
+    if (n === null) return;
+    setAbsBase((b) => ({ ...b, [end]: n }));
+    setDraft((d) => ({ ...d, thresholds: { ...d.thresholds, [`${end}_abs_delta_c`]: n } }));
+  };
+  const setThreshold = (key: "max_temp_alarm_c" | "min_blob_pixels" | "spatial_tolerance_px", n: number | null) => {
+    if (n !== null) setDraft((d) => ({ ...d, thresholds: { ...d.thresholds, [key]: n } }));
+  };
+  /** Under a threshold: what the direct difference limit does to it. */
+  const limitNote = (end: End) => {
+    const abs = end === "hot" ? draft.thresholds.hot_abs_delta_c : draft.thresholds.cold_abs_delta_c;
+    const shown = temp(abs, locale);
+    if (absoluteDecides(draft.thresholds, end)) return <p className={styles.note}>{s.absDecides(shown)}</p>;
+    if (Math.abs(abs - absBase[end]) > 1e-4) return <p className={styles.note} role="status">{s.raised(shown)}</p>;
+    return null;
   };
 
   const savePreviewSnapshot = async () => {
@@ -377,7 +455,7 @@ export function BoardEditor({
                   shapes={shapes}
                   selected={selected}
                   onSelect={setSelected}
-                  onRect={(key, rect) => setDraft((d) => setRect(d, key, rect))}
+                  onRect={(key, rect) => (key === "roi" ? changeRoi(rect) : setDraft((d) => setRect(d, key, rect)))}
                   onCreate={create}
                   onRemove={remove}
                 />
@@ -419,7 +497,7 @@ export function BoardEditor({
                         {s.calibratedVideo}
                       </Button>
                     </div>
-                    {watchDir && <p className={styles.muted}>{s.watchHint}</p>}
+                    {watching && <p className={styles.muted}>{s.watchHint}</p>}
                   </>
                 )}
               </div>
@@ -477,6 +555,26 @@ export function BoardEditor({
                     </div>
                   );
                 })()}
+              {(["front", "back"] as const).map((x) => {
+                const offer = offers[x];
+                return (
+                  offer && (
+                    <div key={x} className={styles.offer} role="status" data-testid={`ref-offer-${x}`}>
+                      <p>{s.replaceAsk(x, offer.fileName)}</p>
+                      {offer.more > 0 && <p className={styles.muted}>{s.moreArrived(offer.more)}</p>}
+                      <div className={styles.refBtns}>
+                        <Button size="sm" variant="primary" onClick={() => inbox.keep(x)}>
+                          {s.replaceNo}
+                        </Button>
+                        <Button size="sm" disabled={busy !== null} onClick={() => inbox.replace(x)}>
+                          {s.replaceYes}
+                        </Button>
+                      </div>
+                    </div>
+                  )
+                );
+              })}
+              {file && watching && <p className={styles.muted}>{s.watchHint}</p>}
               {file ? (
                 <div className={styles.refRow}>
                   <p className={styles.refInfo}>
@@ -506,7 +604,7 @@ export function BoardEditor({
               <div className={styles.zones}>
                 <ZoneRow
                   label={s.boardArea}
-                  note={s.bothSides}
+                  note={backHasOwnArea ? s.thisSide : side === "front" ? s.bothSides : s.sameAsFront}
                   kind="roi"
                   selected={selected === "roi"}
                   onSelect={() => {
@@ -514,6 +612,11 @@ export function BoardEditor({
                     stage.current?.focus();
                   }}
                 />
+                {side === "back" && backHasOwnArea && (
+                  <Button size="sm" variant="ghost" className={styles.useFront} onClick={() => setDraft((d) => ({ ...d, board_roi_back: null }))}>
+                    {s.useFrontArea}
+                  </Button>
+                )}
                 {components.length > 0 && <p className={styles.sub}>{s.components}</p>}
                 {components.map((z, i) => (
                   <NamedRow key={z.id} index={i + 1} z={z} kind="zone" selected={selected} onSelect={setSelected} onRename={rename} onRemove={remove} fallback={s.defComponent} />
@@ -550,23 +653,64 @@ export function BoardEditor({
                   />
                 </Field>
                 <Field label={s.hot} hint={s.hotHint}>
-                  <NumberInput
+                  <LimitInput
                     value={draft.thresholds.hot_rel_delta_c}
-                    min={0.1}
-                    max={100}
+                    limit={LIMITS.hot}
                     step={0.5}
                     suffix={s.degC}
-                    onChange={(n) => setDraft((d) => ({ ...d, thresholds: { ...d.thresholds, hot_rel_delta_c: n } }))}
+                    onChange={(n) => setMain("hot", n)}
                   />
                 </Field>
+                {limitNote("hot")}
                 <Field label={s.cold} hint={s.coldHint}>
-                  <NumberInput
+                  <LimitInput
                     value={draft.thresholds.cold_rel_delta_c}
-                    min={-100}
-                    max={-0.1}
+                    limit={LIMITS.cold}
                     step={0.5}
                     suffix={s.degC}
-                    onChange={(n) => setDraft((d) => ({ ...d, thresholds: { ...d.thresholds, cold_rel_delta_c: n } }))}
+                    onChange={(n) => setMain("cold", n)}
+                  />
+                </Field>
+                {limitNote("cold")}
+              </div>
+            </details>
+
+            <details
+              className={styles.details}
+              open={advancedOpen}
+              onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+              data-testid="advanced-limits"
+            >
+              <summary className={styles.summary}>
+                <span className={styles.h}>
+                  {s.advanced}
+                  {hasAdvancedChanges(draft) && <span className={styles.changed}>{s.advancedChanged}</span>}
+                </span>
+                <Icon name="chevron-down" size={16} className={styles.chev} />
+              </summary>
+              <div className={styles.detailsBody}>
+                <Field label={s.hotAbs} hint={s.hotAbsHint}>
+                  <LimitInput value={draft.thresholds.hot_abs_delta_c} limit={LIMITS.hot} step={0.5} suffix={s.degC} onChange={(n) => setAbsolute("hot", n)} />
+                </Field>
+                <Field label={s.coldAbs} hint={s.coldAbsHint}>
+                  <LimitInput value={draft.thresholds.cold_abs_delta_c} limit={LIMITS.cold} step={0.5} suffix={s.degC} onChange={(n) => setAbsolute("cold", n)} />
+                </Field>
+                <Field label={s.alarm} hint={s.alarmHint}>
+                  <LimitInput value={draft.thresholds.max_temp_alarm_c} limit={LIMITS.alarm} step={5} suffix={s.degC} onChange={(n) => setThreshold("max_temp_alarm_c", n)} />
+                </Field>
+                <Field label={s.spot} hint={s.spotHint}>
+                  <LimitInput value={draft.thresholds.min_blob_pixels} limit={LIMITS.spot} step={1} suffix={s.px} onChange={(n) => setThreshold("min_blob_pixels", n)} />
+                </Field>
+                <Field label={s.tolerance} hint={s.toleranceHint}>
+                  <LimitInput value={draft.thresholds.spatial_tolerance_px} limit={LIMITS.tolerance} step={1} suffix={s.px} onChange={(n) => setThreshold("spatial_tolerance_px", n)} />
+                </Field>
+                <Field label={s.emissivity} hint={s.emissivityHint}>
+                  <LimitInput
+                    value={draft.emissivity_override}
+                    limit={LIMITS.emissivity}
+                    step={0.01}
+                    emptyStart={0.95}
+                    onChange={(n) => setDraft((d) => ({ ...d, emissivity_override: n }))}
                   />
                 </Field>
               </div>
@@ -602,9 +746,10 @@ export function BoardEditor({
       {cameraOpen && (
         <CameraSnapshotDialog
           defaultStem={`${draft.name || "board"}-${side}-camera`}
-          onImportCapture={(path) => {
+          target={{ boardId: draft.id, side }}
+          onImportCapture={(path, target, origin) => {
             setCameraOpen(false);
-            void uploadReferenceFromPath(path, side);
+            take(path, target?.side ?? side, origin === "manual");
           }}
           onClose={() => setCameraOpen(false)}
         />
@@ -613,9 +758,10 @@ export function BoardEditor({
         <CalibratedCaptureDialog
           defaultStem={`${draft.name || "board"}-${side}-camera`}
           asReference
-          onImportCapture={(path, scale) => {
+          target={{ boardId: draft.id, side }}
+          onImportCapture={(path, scale, target) => {
             setCalibratedOpen(false);
-            void uploadReferenceFromPath(path, side, scale);
+            take(path, target?.side ?? side, true, scale);
           }}
           onClose={() => setCalibratedOpen(false)}
         />

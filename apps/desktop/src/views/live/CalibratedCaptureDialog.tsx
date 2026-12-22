@@ -1,4 +1,6 @@
+import type { CaptureTarget } from "../../state/cameraWatch";
 import { useEffect, useState } from "react";
+import { useStore } from "../../state/SessionProvider";
 import { api } from "../../api";
 import { isCalibratedVideo, readReferenceScale, sameScale, type UvcScale } from "../../captureMethods";
 import type { BoardSide } from "../../types";
@@ -8,7 +10,7 @@ import { useStrings } from "../../useStrings";
 import { CameraStage, useCameraStream } from "./CameraStage";
 import styles from "./CameraSnapshotDialog.module.css";
 import { strings } from "./strings";
-import { CLIP_LIMIT, COLOUR_LIMIT, FLAT_LIMIT, usePreflight } from "./usePreflight";
+import { clipFinding, COLOUR_LIMIT, FLAT_LIMIT, usePreflight } from "./usePreflight";
 import { useUvcCalibration } from "./useUvcCalibration";
 
 export interface CalibratedCaptureDialogProps {
@@ -21,8 +23,10 @@ export interface CalibratedCaptureDialogProps {
     side: BoardSide;
     file: string | null | undefined;
   };
+  /** Where the capture belongs; `reference` or the session's board and side when omitted. */
+  target?: CaptureTarget;
   /** Receives the calibrated `.fff` and the scale it was mapped onto; omit to offer only "Save .fff…". */
-  onImportCapture?: (localPath: string, scale: UvcScale) => void | Promise<void>;
+  onImportCapture?: (localPath: string, scale: UvcScale, target?: CaptureTarget) => void | Promise<void>;
   onClose(): void;
 }
 
@@ -67,6 +71,7 @@ export function CalibratedCaptureDialog({
   defaultStem = "capture",
   asReference = false,
   reference,
+  target,
   onImportCapture,
   onClose,
 }: CalibratedCaptureDialogProps) {
@@ -74,7 +79,8 @@ export function CalibratedCaptureDialog({
   const stream = useCameraStream();
   const uvcCal = useUvcCalibration();
   const { cam, live } = stream;
-  const stats = usePreflight(stream.videoRef, live);
+  const stats = usePreflight(stream.videoRef, live, uvcCal.maskHud);
+  const store = useStore();
   const refModel = useReferenceModel(reference);
   const stem = `${defaultStem}-uvc`;
   const scale: UvcScale = { tMin: uvcCal.tMin, tMax: uvcCal.tMax };
@@ -120,17 +126,19 @@ export function CalibratedCaptureDialog({
     );
     if (stats.lumaStd < FLAT_LIMIT) checks.push({ id: "flat", tone: "warn", text: s.chkFlat });
     if (stats.colourFrac <= COLOUR_LIMIT) {
-      if (stats.highFrac > CLIP_LIMIT) {
+      const clip = clipFinding(stats);
+      if (clip) {
         checks.push({
           id: "clip",
           tone: "warn",
-          text: s.chkClipHigh(Math.round(stats.highFrac * 100)),
-        });
-      } else if (stats.lowFrac > CLIP_LIMIT) {
-        checks.push({
-          id: "clip",
-          tone: "warn",
-          text: s.chkClipLow(Math.round(stats.lowFrac * 100)),
+          text:
+            clip.end === "high"
+              ? clip.spot
+                ? s.chkSpotHigh
+                : s.chkClipHigh(clip.pct)
+              : clip.spot
+                ? s.chkSpotLow
+                : s.chkClipLow(clip.pct),
         });
       } else if (stats.lumaStd >= FLAT_LIMIT) {
         checks.push({ id: "clip", tone: "ok", text: s.chkClipOk });
@@ -184,6 +192,19 @@ export function CalibratedCaptureDialog({
   // The backend refuses these anyway, so do not let the capture start.
   const blocked = !live || !uvcCal.validRange || (stats !== null && stats.colourFrac > COLOUR_LIMIT);
 
+  const captureAndImport = () => {
+    if (!onImportCapture) return;
+    const rec = store.current;
+    const to =
+      target ??
+      (reference
+        ? { boardId: reference.profileId, side: reference.side }
+        : rec
+          ? { boardId: rec.profile.id, side: store.state.side }
+          : undefined);
+    void uvcCal.captureAndImport(stream.videoRef.current, stem, (path, used) => onImportCapture(path, used, to));
+  };
+
   const scaleBox = (
     <div className={styles.flirBox}>
       <div className={styles.flirHead}>
@@ -226,7 +247,7 @@ export function CalibratedCaptureDialog({
               variant="primary"
               icon="camera"
               disabled={blocked || uvcCal.capturing}
-              onClick={() => void uvcCal.captureAndImport(stream.videoRef.current, stem, onImportCapture)}
+              onClick={captureAndImport}
             >
               {uvcCal.capturing ? s.capturingUvcFff : asReference ? s.calCaptureReference : s.calCaptureInspect}
             </Button>

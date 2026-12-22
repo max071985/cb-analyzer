@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from "react";
+import { CameraWatchChip } from "./state/cameraWatch";
 import { hasReference, resultKey } from "./state/session";
 import { SessionProvider, useSessionState, useStore } from "./state/SessionProvider";
 import { strings } from "./state/strings";
+import { UpdateChip } from "./state/UpdateChip";
 import { Button, IconButton, Icon, Segmented } from "./ui";
 import { useStrings } from "./useStrings";
 import type { BoardSide } from "./types";
 import { BoardEditor } from "./views/boards/BoardEditor";
 import { BoardPicker } from "./views/boards/BoardPicker";
 import { DropOverlay } from "./views/inspect/DropOverlay";
+import { FailureNotice } from "./views/inspect/FailureNotice";
+import { ImportDialog } from "./views/inspect/ImportDialog";
 import { InspectScreen } from "./views/inspect/InspectScreen";
 import { LiveView } from "./views/live/LiveView";
 import { SettingsDialog } from "./views/settings/SettingsDialog";
@@ -26,7 +30,7 @@ function Shell() {
   const st = useSessionState();
   const s = useStrings(strings);
   const [editor, setEditor] = useState<{ id: string | null } | null>(null);
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<false | "top" | "updates">(false);
 
   const rec = st.boards.find((b) => b.profile.id === st.boardId) ?? null;
   const aimAvailable = hasReference(rec, st.side);
@@ -41,7 +45,7 @@ function Shell() {
     if (e.code !== "Comma" || !(e.ctrlKey || e.metaKey) || e.altKey || e.defaultPrevented) return;
     if (document.querySelector("dialog[open]")) return;
     e.preventDefault();
-    setSettings(true);
+    setSettings("top");
   };
   useEffect(() => {
     const f = (e: KeyboardEvent) => latest.current(e);
@@ -80,6 +84,7 @@ function Shell() {
           />
         )}
         <span className={styles.spacer} />
+        <UpdateChip onOpen={() => setSettings("updates")} />
         <Chips />
         {rec && aimAvailable && (
           <Button
@@ -93,8 +98,10 @@ function Shell() {
             {s.aim}
           </Button>
         )}
-        <IconButton icon="gear" label={s.settings} onClick={() => setSettings(true)} />
+        <IconButton icon="gear" label={s.settings} onClick={() => setSettings("top")} />
       </header>
+
+      <FailureNotice />
 
       <main className={styles.main}>
         {live && rec ? (
@@ -103,7 +110,7 @@ function Shell() {
             side={st.side}
             mode={st.mode}
             onModeChange={store.setMode}
-            onImportCapture={(path) => store.inspectPath(path)}
+            onImportCapture={(path, target) => store.inspectPath(path, { target })}
             onExit={() => store.setLive(false)}
           />
         ) : (
@@ -130,7 +137,8 @@ function Shell() {
           }}
         />
       )}
-      {settings && <SettingsDialog onClose={() => setSettings(false)} />}
+      {st.importAsk && <ImportDialog ask={st.importAsk} />}
+      {settings && <SettingsDialog showUpdates={settings === "updates"} onClose={() => setSettings(false)} />}
       <DropOverlay st={st} />
     </div>
   );
@@ -169,6 +177,7 @@ function Chips() {
 
   return (
     <>
+      <CameraWatchChip />
       {st.watchDir && (
         <button type="button" className={styles.chip} title={`${s.watchingTitle}\n${st.watchDir}`} onClick={() => void store.stopWatch()} data-testid="chip-watch">
           <span className={styles.chipText}>{s.watching(folderName(st.watchDir))}</span>

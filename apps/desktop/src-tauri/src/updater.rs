@@ -7,7 +7,10 @@ pub const RELEASES_PAGE_URL: &str = "https://github.com/max071985/cb-analyzer/re
 pub const RELEASES_URL_PREFIX: &str = "https://github.com/max071985/cb-analyzer/releases/";
 const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/max071985/cb-analyzer/releases/latest";
+const RELEASE_LIST_API: &str =
+    "https://api.github.com/repos/max071985/cb-analyzer/releases?per_page=30";
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
+const MAX_LIST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_NOTES_CHARS: usize = 4000;
 const REQUEST_TIMEOUT_SECS: u64 = 10;
 
@@ -30,6 +33,19 @@ pub struct UpdateCheckResult {
     pub asset_name: Option<String>,
     pub published_at: Option<String>,
     pub notes: Option<String>,
+}
+
+/// A published version the user can go back to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReleaseEntry {
+    pub version: String,
+    /// The version that is running.
+    pub current: bool,
+    pub release_url: String,
+    /// Missing when the release has nothing that suits this kind of installation.
+    pub download_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub published_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -184,11 +200,41 @@ fn truncate_notes(raw: &str) -> Option<String> {
     }
 }
 
+/// The download for this kind of installation. A portable copy on Windows gets the portable
+/// archive or nothing (the release page is still offered): running an installer would not
+/// update it.
+pub fn pick_asset_for(
+    assets: &[GitHubAsset],
+    target_os: &str,
+    portable: bool,
+) -> Option<(String, String)> {
+    if !portable || target_os != "windows" {
+        return pick_best_asset(assets, target_os);
+    }
+    assets
+        .iter()
+        .find(|a| {
+            a.name.to_ascii_lowercase().ends_with("portable.zip")
+                && is_allowed_release_url(&a.browser_download_url)
+        })
+        .map(|a| (a.name.clone(), a.browser_download_url.clone()))
+}
+
 /// Parses a GitHub Releases `/latest` JSON payload and compares it against `current_version`.
 pub fn parse_github_release(
     body: &[u8],
     current_version: &str,
     target_os: &str,
+) -> Result<UpdateCheckResult, String> {
+    parse_github_release_for(body, current_version, target_os, false)
+}
+
+/// Like [`parse_github_release`], for an installed or a portable copy.
+pub fn parse_github_release_for(
+    body: &[u8],
+    current_version: &str,
+    target_os: &str,
+    portable: bool,
 ) -> Result<UpdateCheckResult, String> {
     let rel: GitHubRelease =
         serde_json::from_slice(body).map_err(|e| format!("Invalid GitHub release data: {e}"))?;
@@ -212,7 +258,8 @@ pub fn parse_github_release(
     let latest_ver = parse_version(&rel.tag_name)
         .ok_or_else(|| format!("Unrecognized release tag: {}", rel.tag_name))?;
 
-    let status = if latest_ver > current_ver {
+    // Build metadata alone does not make a release newer.
+    let status = if latest_ver.cmp_precedence(&current_ver).is_gt() {
         UpdateStatus::UpdateAvailable
     } else {
         UpdateStatus::UpToDate
@@ -224,7 +271,7 @@ pub fn parse_github_release(
         RELEASES_PAGE_URL.to_string()
     };
 
-    let (asset_name, download_url) = match pick_best_asset(&rel.assets, target_os) {
+    let (asset_name, download_url) = match pick_asset_for(&rel.assets, target_os, portable) {
         Some((name, url)) => (Some(name), Some(url)),
         None => (None, None),
     };
@@ -247,27 +294,73 @@ pub fn parse_github_release(
     })
 }
 
+/// The running version and those before it, newest first. Newer ones are left to the update
+/// check; drafts, prereleases and tags that are not versions are skipped.
+pub fn parse_release_list(
+    body: &[u8],
+    current_version: &str,
+    target_os: &str,
+    portable: bool,
+) -> Result<Vec<ReleaseEntry>, String> {
+    let releases: Vec<GitHubRelease> =
+        serde_json::from_slice(body).map_err(|e| format!("Invalid GitHub release data: {e}"))?;
+    let current = parse_version(current_version)
+        .ok_or_else(|| format!("Invalid current version: {current_version}"))?;
+    let mut found: Vec<(semver::Version, GitHubRelease)> = releases
+        .into_iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| Some((parse_version(&r.tag_name)?, r)))
+        .filter(|(v, _)| v.cmp_precedence(&current).is_le())
+        .collect();
+    found.sort_by(|(a, _), (b, _)| b.cmp(a));
+    Ok(found
+        .into_iter()
+        .map(|(version, r)| {
+            let (asset_name, download_url) =
+                pick_asset_for(&r.assets, target_os, portable).unzip();
+            ReleaseEntry {
+                current: version.cmp_precedence(&current).is_eq(),
+                version: version.to_string(),
+                release_url: if is_allowed_release_url(&r.html_url) {
+                    r.html_url
+                } else {
+                    RELEASES_PAGE_URL.to_string()
+                },
+                download_url,
+                asset_name,
+                published_at: r.published_at.filter(|s| !s.trim().is_empty()),
+            }
+        })
+        .collect())
+}
+
+/// Published versions up to the running one, for going back after a bad update.
+pub async fn list_releases(
+    current_version: &str,
+    portable: bool,
+) -> Result<Vec<ReleaseEntry>, String> {
+    match fetch_github(RELEASE_LIST_API, current_version, MAX_LIST_BYTES).await? {
+        Some(body) => parse_release_list(&body, current_version, std::env::consts::OS, portable),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// Queries GitHub Releases `/latest` with strict timeouts and bounded response size.
 pub async fn check_latest_release(current_version: &str) -> Result<UpdateCheckResult, String> {
-    let timeout = Duration::from_secs(REQUEST_TIMEOUT_SECS);
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .connect_timeout(timeout)
-        .build()
-        .map_err(|e| format!("Could not initialize HTTP client: {e}"))?;
+    check_latest_release_for(current_version, false).await
+}
 
-    let mut resp = client
-        .get(LATEST_RELEASE_API)
-        .header("User-Agent", format!("cb-analyzer/{current_version}"))
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .send()
-        .await
-        .map_err(|_| "Could not reach GitHub. Check your internet connection and try again.".to_string())?;
-
-    let status = resp.status();
-    if status.as_u16() == 404 {
-        return Ok(UpdateCheckResult {
+/// Like [`check_latest_release`], offering the download that suits a portable copy if
+/// `portable` is set.
+pub async fn check_latest_release_for(
+    current_version: &str,
+    portable: bool,
+) -> Result<UpdateCheckResult, String> {
+    match fetch_github(LATEST_RELEASE_API, current_version, MAX_RESPONSE_BYTES).await? {
+        Some(body) => {
+            parse_github_release_for(&body, current_version, std::env::consts::OS, portable)
+        }
+        None => Ok(UpdateCheckResult {
             status: UpdateStatus::NoReleases,
             current_version: current_version.to_string(),
             latest_version: None,
@@ -277,7 +370,35 @@ pub async fn check_latest_release(current_version: &str) -> Result<UpdateCheckRe
             asset_name: None,
             published_at: None,
             notes: None,
-        });
+        }),
+    }
+}
+
+/// The body of a GitHub API answer, or `None` when GitHub says there is nothing there.
+async fn fetch_github(
+    url: &str,
+    current_version: &str,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, String> {
+    let timeout = Duration::from_secs(REQUEST_TIMEOUT_SECS);
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(timeout)
+        .build()
+        .map_err(|e| format!("Could not initialize HTTP client: {e}"))?;
+
+    let mut resp = client
+        .get(url)
+        .header("User-Agent", format!("cb-analyzer/{current_version}"))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .await
+        .map_err(|_| "Could not reach GitHub. Check your internet connection and try again.".to_string())?;
+
+    let status = resp.status();
+    if status.as_u16() == 404 {
+        return Ok(None);
     }
     if status.as_u16() == 403 || status.as_u16() == 429 {
         return Err("GitHub API rate limit reached. Try again later.".into());
@@ -292,13 +413,13 @@ pub async fn check_latest_release(current_version: &str) -> Result<UpdateCheckRe
         .await
         .map_err(|_| "Could not read GitHub response.".to_string())?
     {
-        if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+        if buf.len() + chunk.len() > max_bytes {
             return Err("GitHub release response is too large.".into());
         }
         buf.extend_from_slice(&chunk);
     }
 
-    parse_github_release(&buf, current_version, std::env::consts::OS)
+    Ok(Some(buf))
 }
 
 /// Opens a validated release or installer URL in the user's default browser.
@@ -459,5 +580,114 @@ mod tests {
         let notes = res.notes.unwrap();
         assert_eq!(notes.chars().count(), MAX_NOTES_CHARS + 1);
         assert!(notes.ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod install_kind_tests {
+    use super::*;
+
+    const BASE: &str = "https://github.com/max071985/cb-analyzer/releases/download/v0.3.1/";
+
+    fn release(tag: &str, names: &[&str]) -> Vec<u8> {
+        let assets: Vec<_> = names
+            .iter()
+            .map(|n| serde_json::json!({ "name": n, "browser_download_url": format!("{BASE}{n}") }))
+            .collect();
+        serde_json::json!({
+            "tag_name": tag,
+            "html_url": "https://github.com/max071985/cb-analyzer/releases/tag/v0.3.1",
+            "assets": assets,
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    const ALL: [&str; 3] = [
+        "CB.Analyzer_0.3.1_x64-setup.exe",
+        "CB.Analyzer_0.3.1_x64_en-US.msi",
+        "CB-Analyzer_0.3.1_x64-portable.zip",
+    ];
+
+    #[test]
+    fn build_metadata_alone_is_not_an_update() {
+        let res = parse_github_release(&release("v0.3.1+2", &ALL), "0.3.1", "windows").unwrap();
+        assert_eq!(res.status, UpdateStatus::UpToDate);
+        let res = parse_github_release(&release("v0.3.1+2", &ALL), "0.3.1+1", "windows").unwrap();
+        assert_eq!(res.status, UpdateStatus::UpToDate);
+        let res = parse_github_release(&release("v0.3.2+1", &ALL), "0.3.1+9", "windows").unwrap();
+        assert_eq!(res.status, UpdateStatus::UpdateAvailable);
+    }
+
+    #[test]
+    fn portable_copy_is_offered_the_portable_archive() {
+        let res = parse_github_release_for(&release("v0.3.1", &ALL), "0.3.0", "windows", true).unwrap();
+        assert_eq!(res.asset_name.as_deref(), Some("CB-Analyzer_0.3.1_x64-portable.zip"));
+        assert_eq!(
+            res.download_url,
+            Some(format!("{BASE}CB-Analyzer_0.3.1_x64-portable.zip"))
+        );
+    }
+
+    #[test]
+    fn portable_copy_is_never_offered_an_installer() {
+        let body = release("v0.3.1", &["CB.Analyzer_0.3.1_x64-setup.exe", "sources.zip"]);
+        let res = parse_github_release_for(&body, "0.3.0", "windows", true).unwrap();
+        assert_eq!(res.status, UpdateStatus::UpdateAvailable);
+        assert_eq!(res.asset_name, None);
+        assert_eq!(res.download_url, None);
+        assert!(res.release_url.is_some());
+    }
+
+    fn list(portable: bool) -> Vec<ReleaseEntry> {
+        let rel = |tag: &str, extra: serde_json::Value| {
+            let v = tag.trim_start_matches('v');
+            let base = format!("https://github.com/max071985/cb-analyzer/releases/download/{tag}/");
+            let assets = [format!("CB.Analyzer_{v}_x64-setup.exe"), format!("CB-Analyzer_{v}_x64-portable.zip")]
+                .map(|n| serde_json::json!({ "name": n, "browser_download_url": format!("{base}{n}") }));
+            let mut r = serde_json::json!({
+                "tag_name": tag,
+                "html_url": format!("https://github.com/max071985/cb-analyzer/releases/tag/{tag}"),
+                "published_at": "2026-12-09T12:00:00Z",
+                "assets": assets,
+            });
+            r.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            r
+        };
+        let none = || serde_json::json!({});
+        let body = serde_json::json!([
+            rel("v0.2.0", none()),
+            rel("v0.10.0", none()),
+            rel("v0.9.0", serde_json::json!({ "html_url": "https://evil.example/", "assets": [
+                { "name": "CB-setup.exe", "browser_download_url": "https://evil.example/CB-setup.exe" }
+            ] })),
+            rel("v0.11.0", none()),
+            rel("v0.8.0", serde_json::json!({ "prerelease": true })),
+            rel("v0.7.0", serde_json::json!({ "draft": true })),
+            rel("nightly", none()),
+        ]);
+        parse_release_list(body.to_string().as_bytes(), "0.10.0", "windows", portable).unwrap()
+    }
+
+    #[test]
+    fn earlier_versions_are_listed_newest_first() {
+        let l = list(false);
+        let versions: Vec<_> = l.iter().map(|r| (r.version.as_str(), r.current)).collect();
+        assert_eq!(versions, [("0.10.0", true), ("0.9.0", false), ("0.2.0", false)]);
+        assert_eq!(l[2].asset_name.as_deref(), Some("CB.Analyzer_0.2.0_x64-setup.exe"));
+    }
+
+    #[test]
+    fn earlier_versions_offer_only_trusted_files_for_this_kind_of_copy() {
+        let l = list(true);
+        assert_eq!(l[2].asset_name.as_deref(), Some("CB-Analyzer_0.2.0_x64-portable.zip"));
+        assert_eq!(l[1].download_url, None);
+        assert_eq!(l[1].release_url, RELEASES_PAGE_URL);
+    }
+
+    #[test]
+    fn installed_copy_still_gets_the_setup_program() {
+        let res = parse_github_release_for(&release("v0.3.1", &ALL), "0.3.0", "windows", false).unwrap();
+        assert_eq!(res.asset_name.as_deref(), Some("CB.Analyzer_0.3.1_x64-setup.exe"));
     }
 }

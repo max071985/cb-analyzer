@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import type { WatchStoppedEvent } from "../types";
 import { useStrings } from "../useStrings";
 import { useTheme } from "../theme/ThemeProvider";
 import { useToast } from "../ui";
@@ -30,6 +31,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const keep = (p: Promise<() => void>) =>
       p.then((off) => (dead ? off() : offs.push(off))).catch(() => {});
     keep(listen<string>("flir-file-detected", (e) => store.onFileDetected(e.payload)));
+    keep(listen<WatchStoppedEvent>("flir-watch-stopped", (e) => store.onWatchStopped(e.payload)));
     keep(getCurrentWebview().onDragDropEvent((e) => store.onDrag(e.payload)));
     return () => {
       dead = true;
