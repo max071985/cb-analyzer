@@ -1,0 +1,21 @@
+/* Board import questions and the failed-captures notice */
+.body { display: flex; flex-direction: column; gap: var(--s3); }
+.items { margin: 0; padding-left: var(--s4); display: flex; flex-direction: column; gap: var(--s1); }
+
+.failures {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s2);
+  padding: var(--s2) var(--s4);
+  border-bottom: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  font-size: var(--fs-sm);
+}
+.failures > svg { flex: none; margin-top: 2px; color: var(--warn); }
+.failBody { flex: 1; min-width: 0; }
+.failTitle { font-weight: 600; }
+.failList { list-style: none; margin: var(--s1) 0 0; padding: 0; max-height: 120px; overflow-y: auto; display: flex; flex-direction: column; gap: var(--s1); }
+.failList li { display: flex; align-items: center; gap: var(--s3); }
+.file { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reason { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

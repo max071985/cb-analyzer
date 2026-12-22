@@ -1,11 +1,13 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(any(target_os = "windows", test))]
+mod scan;
 #[cfg(target_os = "windows")]
 mod wpd;
 
@@ -35,6 +37,17 @@ pub struct CameraCaptureItem {
     pub modified_epoch_ms: Option<i64>,
 }
 
+/// A camera listing together with how far it can be trusted to be the whole card.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct CaptureListing {
+    /// Newest first.
+    pub items: Vec<CameraCaptureItem>,
+    /// A scan limit was hit, so some files were left out.
+    pub truncated: bool,
+    /// Some file or folder could not be read, so some files may be missing.
+    pub incomplete: bool,
+}
+
 #[derive(Debug, Error)]
 pub enum CameraError {
     #[error("USB camera storage access is only supported on Windows")]
@@ -47,6 +60,8 @@ pub enum CameraError {
     InvalidRadiometric(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("the camera's file list changed, refresh")]
+    ListChanged,
     #[error("{0}")]
     Backend(String),
 }
@@ -61,6 +76,51 @@ pub fn is_radiometric_filename(name: &str) -> bool {
                 || ext.eq_ignore_ascii_case("jpeg")
                 || ext.eq_ignore_ascii_case("fff")
         })
+}
+
+/// Whether a portable device is a FLIR camera, judged by its USB vendor ID or its strings.
+pub fn is_flir_device(
+    device_id: &str,
+    manufacturer: &str,
+    friendly_name: &str,
+    description: &str,
+) -> bool {
+    device_id.to_ascii_lowercase().contains("vid_09cb")
+        || [manufacturer, friendly_name, description]
+            .iter()
+            .any(|s| s.to_ascii_lowercase().contains("flir"))
+}
+
+/// Confirms that the object behind `expected.object_id` is still the file that was listed.
+#[cfg(any(target_os = "windows", test))]
+fn check_unchanged(
+    expected: &CameraCaptureItem,
+    name: Option<&str>,
+    size: Option<u64>,
+    modified_epoch_ms: Option<i64>,
+) -> Result<(), CameraError> {
+    let same = name.is_some_and(|n| n.eq_ignore_ascii_case(&expected.file_name))
+        && size == Some(expected.size_bytes)
+        && same_time(expected.modified_epoch_ms, modified_epoch_ms);
+    if same {
+        Ok(())
+    } else {
+        Err(CameraError::ListChanged)
+    }
+}
+
+/// Turns a failure reported by the driver for a device command into an error (`None`: it sent
+/// no result).
+#[cfg(any(target_os = "windows", test))]
+fn check_command_result(hresult: Option<i32>) -> Result<(), CameraError> {
+    match hresult {
+        Some(hr) if hr < 0 => Err(CameraError::Backend(format!(
+            "the camera rejected the remote shutter command (0x{:08X})",
+            hr as u32
+        ))),
+        // A missing result is not a reported failure: the picture may well have been taken.
+        _ => Ok(()),
+    }
 }
 
 /// Extracts `(prefix_lower, trailing_number)` for natural filename sorting (e.g., `FLIR0035.jpg`).
@@ -78,7 +138,8 @@ fn natural_key(file_name: &str) -> (String, u64) {
     match digit_start {
         Some(idx) => {
             let prefix = stem[..idx].to_ascii_lowercase();
-            let num = stem[idx..].parse::<u64>().unwrap_or(0);
+            // Only digits here, so the sole failure is overflow.
+            let num = stem[idx..].parse::<u64>().unwrap_or(u64::MAX);
             (prefix, num)
         }
         None => (stem.to_ascii_lowercase(), 0),
@@ -89,35 +150,84 @@ fn valid_epoch_ms(ms: Option<i64>) -> Option<i64> {
     ms.filter(|&v| v >= MIN_VALID_EPOCH_MS)
 }
 
+/// Dates are only compared when both are usable: a camera may fail to report one.
+fn same_time(a: Option<i64>, b: Option<i64>) -> bool {
+    match (valid_epoch_ms(a), valid_epoch_ms(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
+/// A total order with the newest capture first: usable date, then filename prefix, number
+/// and full name, then object ID.
+fn compare_newest_first(a: &CameraCaptureItem, b: &CameraCaptureItem) -> std::cmp::Ordering {
+    let key = |i: &CameraCaptureItem| {
+        let (prefix, number) = natural_key(&i.file_name);
+        (
+            valid_epoch_ms(i.modified_epoch_ms),
+            prefix,
+            number,
+            i.file_name.to_ascii_lowercase(),
+        )
+    };
+    key(b)
+        .cmp(&key(a))
+        .then_with(|| b.object_id.cmp(&a.object_id))
+}
+
 /// Sorts camera captures newest-first, ignoring bogus pre-2000 MTP timestamps and
 /// falling back to natural numeric filename order (`FLIR0035.jpg` before `FLIR0009.jpg`).
 pub fn sort_captures_newest_first(items: &mut [CameraCaptureItem]) {
-    items.sort_by(|a, b| {
-        let ta = valid_epoch_ms(a.modified_epoch_ms);
-        let tb = valid_epoch_ms(b.modified_epoch_ms);
-        tb.cmp(&ta)
-            .then_with(|| {
-                let (pa, na) = natural_key(&a.file_name);
-                let (pb, nb) = natural_key(&b.file_name);
-                if pa == pb {
-                    nb.cmp(&na)
-                } else {
-                    b.file_name
-                        .to_ascii_lowercase()
-                        .cmp(&a.file_name.to_ascii_lowercase())
-                }
-            })
-            .then_with(|| b.object_id.cmp(&a.object_id))
-    });
+    items.sort_by(compare_newest_first);
+}
+
+/// (folder, filename, size): what identifies a capture across device sessions, together
+/// with its date. MTP object IDs do not. Only the innermost folder counts, because the
+/// storage name above it may be reported differently or not at all after a reconnect.
+type CaptureKey = (String, String, u64);
+
+fn capture_key(item: &CameraCaptureItem) -> CaptureKey {
+    (
+        item.folder_path
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase(),
+        item.file_name.to_ascii_lowercase(),
+        item.size_bytes,
+    )
+}
+
+#[derive(Debug, Clone)]
+struct Pending {
+    size_bytes: u64,
+    modified_epoch_ms: Option<i64>,
+    /// First seen while the baseline still had gaps, so it may be an old file.
+    suspect: bool,
+}
+
+/// What a poll found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrackerUpdate {
+    /// New captures whose size has settled, to import.
+    pub ready: Vec<CameraCaptureItem>,
+    /// Files that may be new or old: the first listing had gaps and there is no usable
+    /// date to tell. They are reported once and should not be imported automatically.
+    pub uncertain: Vec<CameraCaptureItem>,
 }
 
 /// Tracks newly added captures across MTP polling ticks without re-importing existing files.
+///
+/// Listings passed in must not be cut short by a caller's `limit`.
 #[derive(Debug, Default)]
 pub struct CaptureDiffTracker {
     seeded: bool,
-    pending_sizes: HashMap<String, u64>,
-    seen_objects: HashSet<String>,
-    seen_signatures: HashSet<(String, u64)>,
+    baseline_complete: bool,
+    /// Newest usable date in the first listing.
+    seed_newest_ms: Option<i64>,
+    /// Keyed by (object ID, folder, filename).
+    pending: HashMap<(String, String, String), Pending>,
+    seen: HashMap<CaptureKey, Vec<Option<i64>>>,
 }
 
 impl CaptureDiffTracker {
@@ -125,67 +235,136 @@ impl CaptureDiffTracker {
         Self::default()
     }
 
-    /// Seeds the baseline from the initial listing so existing camera files are not emitted.
+    /// Seeds the baseline from a listing known to be whole, so existing camera files are
+    /// not emitted.
     pub fn seed(&mut self, items: &[CameraCaptureItem]) {
+        self.seed_from(items, true);
+    }
+
+    /// Like [`Self::seed`], but remembers whether the listing had gaps.
+    pub fn seed_listing(&mut self, listing: &CaptureListing) {
+        self.seed_from(&listing.items, !listing.truncated && !listing.incomplete);
+    }
+
+    fn seed_from(&mut self, items: &[CameraCaptureItem], complete: bool) {
         self.seeded = true;
-        self.pending_sizes.clear();
-        self.seen_objects.clear();
-        self.seen_signatures.clear();
+        self.baseline_complete = complete;
+        self.seed_newest_ms = items
+            .iter()
+            .filter_map(|i| valid_epoch_ms(i.modified_epoch_ms))
+            .max();
+        self.pending.clear();
+        self.seen.clear();
         for item in items {
-            self.seen_objects.insert(item.object_id.clone());
-            self.seen_signatures
-                .insert((item.file_name.to_ascii_lowercase(), item.size_bytes));
+            self.remember(item);
         }
     }
 
-    /// Evaluates a new poll snapshot and returns captures that are non-empty, new, and
-    /// have stabilized in size across two consecutive polls.
+    /// `false` until a listing without gaps has been processed.
+    pub fn baseline_complete(&self) -> bool {
+        self.baseline_complete
+    }
+
+    /// [`Self::update_listing`] for a listing known to be whole.
     pub fn update(&mut self, items: &[CameraCaptureItem]) -> Vec<CameraCaptureItem> {
+        self.apply(items, true).ready
+    }
+
+    /// Evaluates a new poll snapshot. Captures are reported once non-empty, new, and
+    /// stable in size across two consecutive polls.
+    pub fn update_listing(&mut self, listing: &CaptureListing) -> TrackerUpdate {
+        self.apply(&listing.items, !listing.truncated && !listing.incomplete)
+    }
+
+    fn apply(&mut self, items: &[CameraCaptureItem], complete: bool) -> TrackerUpdate {
+        let mut out = TrackerUpdate::default();
         if !self.seeded {
-            self.seed(items);
-            return Vec::new();
+            self.seed_from(items, complete);
+            return out;
         }
 
-        let current_ids: HashSet<&str> = items.iter().map(|i| i.object_id.as_str()).collect();
-        self.pending_sizes
-            .retain(|id, _| current_ids.contains(id.as_str()));
-
-        let mut ready = Vec::new();
+        // A file missing from a listing with gaps may well still be there.
+        let mut pending = if complete {
+            HashMap::new()
+        } else {
+            self.pending.clone()
+        };
         for item in items {
             if item.size_bytes == 0 || !is_radiometric_filename(&item.file_name) {
                 continue;
             }
-            if self.seen_objects.contains(&item.object_id) {
+            if self.is_seen(item) {
                 continue;
             }
-            let sig = (item.file_name.to_ascii_lowercase(), item.size_bytes);
-            if self.seen_signatures.contains(&sig) {
-                // Reconnect / re-enumeration of an already-seen file: remember object_id without emitting.
-                self.seen_objects.insert(item.object_id.clone());
+            let (folder, name, _) = capture_key(item);
+            let key = (item.object_id.clone(), folder, name);
+            let previous = self.pending.get(&key);
+            let suspect = previous.map_or(!self.baseline_complete, |p| p.suspect);
+            let date = valid_epoch_ms(item.modified_epoch_ms);
+            // `Some(true)`: known to be new. `None`: cannot tell.
+            let newer = if suspect {
+                date.zip(self.seed_newest_ms)
+                    .map(|(date, newest)| date > newest)
+            } else {
+                Some(true)
+            };
+            if newer == Some(false) {
+                self.remember(item);
+                pending.remove(&key);
                 continue;
             }
 
-            match self.pending_sizes.get(&item.object_id).copied() {
-                Some(prev_size) if prev_size == item.size_bytes => {
-                    self.pending_sizes.remove(&item.object_id);
-                    ready.push(item.clone());
-                }
-                _ => {
-                    self.pending_sizes
-                        .insert(item.object_id.clone(), item.size_bytes);
-                }
+            let stable = previous.is_some_and(|p| {
+                p.size_bytes == item.size_bytes
+                    && same_time(p.modified_epoch_ms, item.modified_epoch_ms)
+            });
+            if !stable {
+                pending.insert(
+                    key,
+                    Pending {
+                        size_bytes: item.size_bytes,
+                        modified_epoch_ms: item.modified_epoch_ms,
+                        suspect,
+                    },
+                );
+                continue;
+            }
+            pending.remove(&key);
+            if newer.is_some() {
+                out.ready.push(item.clone());
+            } else {
+                self.remember(item);
+                out.uncertain.push(item.clone());
             }
         }
-        sort_captures_newest_first(&mut ready);
-        ready
+        self.pending = pending;
+        self.baseline_complete |= complete;
+        sort_captures_newest_first(&mut out.ready);
+        sort_captures_newest_first(&mut out.uncertain);
+        out
+    }
+
+    fn is_seen(&self, item: &CameraCaptureItem) -> bool {
+        self.seen.get(&capture_key(item)).is_some_and(|dates| {
+            dates
+                .iter()
+                .any(|&d| same_time(d, item.modified_epoch_ms))
+        })
+    }
+
+    fn remember(&mut self, item: &CameraCaptureItem) {
+        self.seen
+            .entry(capture_key(item))
+            .or_default()
+            .push(item.modified_epoch_ms);
     }
 
     /// Marks an item as imported/handled so future polls will not emit it again.
     pub fn mark_handled(&mut self, item: &CameraCaptureItem) {
-        self.pending_sizes.remove(&item.object_id);
-        self.seen_objects.insert(item.object_id.clone());
-        self.seen_signatures
-            .insert((item.file_name.to_ascii_lowercase(), item.size_bytes));
+        let (folder, name, _) = capture_key(item);
+        self.pending
+            .remove(&(item.object_id.clone(), folder, name));
+        self.remember(item);
     }
 }
 
@@ -232,40 +411,88 @@ pub fn write_unique_capture(
         .and_then(|s| s.to_str())
         .unwrap_or("jpg");
 
-    let mut candidate = dir.join(format!("{stem}.{ext}"));
+    // The form used for the final move; on Windows it also lifts the path length limit.
+    let real_dir = std::fs::canonicalize(dir)?;
+    let mut file_name = format!("{stem}.{ext}");
     let mut suffix = 1u32;
-    loop {
-        if !candidate.exists() {
-            break;
+    let mut tmp: Option<PathBuf> = None;
+    let result = loop {
+        let candidate = dir.join(&file_name);
+        // Only "not found" means free: a name that cannot be inspected is still taken.
+        let free = candidate
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if !free {
+            if std::fs::metadata(&candidate)
+                .ok()
+                .is_some_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+                && let Ok(existing) = std::fs::read(&candidate)
+                && existing == bytes
+            {
+                break Ok(candidate);
+            }
+            if suffix >= 10_000 {
+                break Err(CameraError::Backend(
+                    "too many duplicate capture filenames".into(),
+                ));
+            }
+            file_name = format!("{stem}-{suffix}.{ext}");
+            suffix += 1;
+            continue;
         }
-        if std::fs::metadata(&candidate)
-            .ok()
-            .is_some_and(|m| m.is_file() && m.len() == bytes.len() as u64)
-            && let Ok(existing) = std::fs::read(&candidate)
-            && existing == bytes
-        {
-            return Ok(candidate);
+
+        // Written under a temporary name first, so the final name never holds half a file.
+        let tmp_path = match &tmp {
+            Some(path) => path,
+            None => {
+                let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let path = real_dir.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
+                let path = tmp.insert(path);
+                if let Err(e) = std::fs::write(&path, bytes) {
+                    break Err(e.into());
+                }
+                path
+            }
+        };
+        match move_without_overwrite(tmp_path, &real_dir.join(&file_name)) {
+            Ok(()) => break Ok(candidate),
+            // Someone else took the name since the check: look at what they wrote.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => break Err(e.into()),
         }
-        if suffix >= 10_000 {
-            return Err(CameraError::Backend(
-                "too many duplicate capture filenames".into(),
-            ));
-        }
-        candidate = dir.join(format!("{stem}-{suffix}.{ext}"));
-        suffix += 1;
+    };
+    if let Some(path) = tmp {
+        // Already gone if it was moved into place.
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+/// Renames `from` to `to`, failing with `AlreadyExists` rather than replacing `to`.
+/// `std::fs::rename` replaces it, and hard links do not work on every filesystem.
+#[cfg(target_os = "windows")]
+fn move_without_overwrite(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
     }
 
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
-    if let Err(e) = std::fs::write(&tmp, bytes) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.into());
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both pointers are NUL-terminated UTF-16 buffers that outlive the call, and
+    // the signature matches the Win32 declaration. Flags of 0 omit MOVEFILE_REPLACE_EXISTING.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
     }
-    if let Err(e) = std::fs::rename(&tmp, &candidate) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.into());
-    }
-    Ok(candidate)
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn move_without_overwrite(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    std::fs::remove_file(from)
 }
 
 /// Lists connected portable cameras (MTP/WPD on Windows), with FLIR devices sorted first.
@@ -285,9 +512,17 @@ pub fn list_captures(
     device_id: &str,
     limit: Option<usize>,
 ) -> Result<Vec<CameraCaptureItem>, CameraError> {
+    list_captures_detailed(device_id, limit).map(|listing| listing.items)
+}
+
+/// [`list_captures`], also saying whether the listing has gaps.
+pub fn list_captures_detailed(
+    device_id: &str,
+    limit: Option<usize>,
+) -> Result<CaptureListing, CameraError> {
     #[cfg(target_os = "windows")]
     {
-        wpd::list_captures(device_id, limit)
+        wpd::list_captures_detailed(device_id, limit)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -305,6 +540,23 @@ pub fn read_capture_bytes(device_id: &str, object_id: &str) -> Result<Vec<u8>, C
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (device_id, object_id);
+        Err(CameraError::UnsupportedPlatform)
+    }
+}
+
+/// [`read_capture_bytes`] for a listed item, refusing with [`CameraError::ListChanged`] if
+/// its object ID no longer refers to the same file.
+pub fn read_capture_checked(
+    device_id: &str,
+    item: &CameraCaptureItem,
+) -> Result<Vec<u8>, CameraError> {
+    #[cfg(target_os = "windows")]
+    {
+        wpd::read_capture_checked(device_id, item)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (device_id, item);
         Err(CameraError::UnsupportedPlatform)
     }
 }
@@ -457,3 +709,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod fix_tests;

@@ -63,9 +63,12 @@ pub struct AlignmentResult {
 /// Aligns `uut` to `golden` using RGB-driven RootSIFT + RANSAC homography and
 /// maps the radiometric thermal matrix using the FLIR PiP geometry.
 ///
-/// In `AlignmentMode::Fixed`, if RootSIFT cannot lock (e.g., thermal-only `.fff` captures
-/// without a separate visible RGB frame), falls back to identity + `±12 px` thermal
-/// translation polish so stand-mounted boards still align reliably.
+/// In `AlignmentMode::Fixed`, if feature matching gives nothing usable, falls back to identity +
+/// `±12 px` thermal translation polish ([`AlignmentMethod::ThermalOnly`]). That result passes only
+/// when a file has no visible photo (thermal-only `.fff`, calibrated video) and the polish settled
+/// inside its search window. When both files have photos, a [`POOR_MATCH`] is returned as an error
+/// and any other matching failure gives a result with `passed == false`: the photos were there to
+/// confirm the board and side, and did not.
 pub fn align_to_golden(
     golden: &ThermalFrame,
     uut: &ThermalFrame,
@@ -101,11 +104,7 @@ pub fn align_to_golden_with(
             let uut_fov_rgb = uut.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
 
             // Keep visual RGB warped by pure RGB homography so optical features stay pixel-locked
-            let sx = fov_w as f64 / golden.thermal_width as f64;
-            let sy = fov_h as f64 / golden.thermal_height as f64;
-            let s_up = [[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]];
-            let s_dn = [[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]];
-            let h_fov_rgb = mat3_mul(&s_up, &mat3_mul(&h_thermal, &s_dn));
+            let h_fov_rgb = fov_homography(&h_thermal, golden, uut, fov_w, fov_h);
             let aligned_uut_fov_rgb = warp_rgb_backward(&uut_fov_rgb, fov_w, fov_h, &h_fov_rgb)?;
 
             // Stage 1 thermal warp, followed by Stage 2 robust truncated-L1 thermal translation polish (±3 px)
@@ -156,11 +155,55 @@ pub fn align_to_golden_with(
                 aligned_uut_fov_rgb,
             })
         }
-        Err(_err) if mode == AlignmentMode::Fixed => {
-            align_fixed_thermal_only(golden, uut, profile)
+        Err(failure) => {
+            let (err, poor) = match failure {
+                MatchFailure::Poor(err) => (err, true),
+                MatchFailure::NoLock(err) => (err, false),
+            };
+            if mode != AlignmentMode::Fixed {
+                return Err(err);
+            }
+            let photos = golden.has_visible_photo() && uut.has_visible_photo();
+            if photos && poor {
+                return Err(err);
+            }
+            let mut result = align_fixed_thermal_only(golden, uut, profile)?;
+            if photos {
+                let quality = &mut result.quality;
+                if quality.passed {
+                    quality.guidance.clear();
+                }
+                quality.passed = false;
+                quality.confidence_score = UNCONFIRMED_CONFIDENCE;
+                quality.guidance.insert(0, "The photos did not match: the board and side could not be confirmed (compared by temperature only)".into());
+            }
+            Ok(result)
         }
-        Err(err) => Err(err),
     }
+}
+
+/// Confidence of a thermal-only result that did not pass.
+const UNCONFIRMED_CONFIDENCE: f32 = 25.0;
+
+/// Search radius of the thermal-only translation polish, in reference thermal pixels.
+const FIXED_POLISH_RADIUS: i32 = 12;
+
+/// `h_thermal` re-expressed between the two thermal-FOV pictures, both `fov_w`x`fov_h`. Each side
+/// is scaled with its own thermal size, which may differ between capture and reference.
+fn fov_homography(
+    h_thermal: &[[f64; 3]; 3],
+    golden: &ThermalFrame,
+    uut: &ThermalFrame,
+    fov_w: u32,
+    fov_h: u32,
+) -> [[f64; 3]; 3] {
+    let gx = fov_w as f64 / golden.thermal_width.max(1) as f64;
+    let gy = fov_h as f64 / golden.thermal_height.max(1) as f64;
+    let ux = uut.thermal_width as f64 / fov_w as f64;
+    let uy = uut.thermal_height as f64 / fov_h as f64;
+    let s_up = [[gx, 0.0, 0.0], [0.0, gy, 0.0], [0.0, 0.0, 1.0]];
+    let s_dn = [[ux, 0.0, 0.0], [0.0, uy, 0.0], [0.0, 0.0, 1.0]];
+    mat3_mul(&s_up, &mat3_mul(h_thermal, &s_dn))
 }
 
 fn align_fixed_thermal_only(
@@ -187,8 +230,10 @@ fn align_fixed_thermal_only(
         golden.thermal_width,
         golden.thermal_height,
         &profile.board_roi,
-        12,
+        FIXED_POLISH_RADIUS as isize,
     );
+    // A best shift on the edge of the window means the real one is probably outside it.
+    let settled = dx.abs() < FIXED_POLISH_RADIUS && dy.abs() < FIXED_POLISH_RADIUS;
 
     let t_shift = [[1.0, 0.0, dx as f64], [0.0, 1.0, dy as f64], [0.0, 0.0, 1.0]];
     let h_thermal = mat3_mul(&t_shift, &base_h);
@@ -210,11 +255,7 @@ fn align_fixed_thermal_only(
     let golden_fov_rgb = golden.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
     let uut_fov_rgb = uut.extract_thermal_fov_rgb(profile.parallax_offset, fov_w, fov_h);
 
-    let sx = fov_w as f64 / golden.thermal_width.max(1) as f64;
-    let sy = fov_h as f64 / golden.thermal_height.max(1) as f64;
-    let s_up = [[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]];
-    let s_dn = [[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]];
-    let h_fov_rgb = mat3_mul(&s_up, &mat3_mul(&h_thermal, &s_dn));
+    let h_fov_rgb = fov_homography(&h_thermal, golden, uut, fov_w, fov_h);
     let aligned_uut_fov_rgb = warp_rgb_backward(&uut_fov_rgb, fov_w, fov_h, &h_fov_rgb)?;
 
     let rsx = golden.visual_rgb.width() as f64 / uut.visual_rgb.width().max(1) as f64;
@@ -236,9 +277,13 @@ fn align_fixed_thermal_only(
             rotation_deg: 0.0,
             center_shift_px: ((dx * dx + dy * dy) as f32).sqrt(),
             thermal_polish_px: (dx, dy),
-            confidence_score: 78.0,
-            passed: true,
-            guidance: vec!["Fixed-stand thermal alignment applied".into()],
+            confidence_score: if settled { 78.0 } else { UNCONFIRMED_CONFIDENCE },
+            passed: settled,
+            guidance: vec![if settled {
+                "Fixed-stand thermal alignment applied".into()
+            } else {
+                "Thermal alignment did not settle: move the board closer to its reference position on the stand".into()
+            }],
             method: AlignmentMethod::ThermalOnly,
         },
         h_rgb,
@@ -249,13 +294,26 @@ fn align_fixed_thermal_only(
     })
 }
 
+/// Why feature matching gave no usable homography.
+enum MatchFailure {
+    /// The pictures match so badly that they are probably not of the same board side.
+    Poor(CoreError),
+    /// Nothing to judge by: too few features or matches, or no homography.
+    NoLock(CoreError),
+}
+
+impl From<CoreError> for MatchFailure {
+    fn from(err: CoreError) -> Self {
+        Self::NoLock(err)
+    }
+}
+
 fn try_sift_homography(
     golden: &ThermalFrame,
     uut: &ThermalFrame,
     mode: AlignmentMode,
     allow_poor_match: bool,
-) -> Result<(AlignmentQuality, [[f64; 3]; 3]), CoreError> {
-
+) -> Result<(AlignmentQuality, [[f64; 3]; 3]), MatchFailure> {
     let g_gray_full =
         stretch_contrast_gray(&DynamicImage::ImageRgb8(golden.visual_rgb.clone()).to_luma8());
     let u_gray_full =
@@ -278,7 +336,8 @@ fn try_sift_homography(
             "insufficient SIFT features (golden={}, uut={})",
             g_feats.len(),
             u_feats.len()
-        )));
+        ))
+        .into());
     }
 
     // Match UUT (query) -> Golden (target)
@@ -305,7 +364,8 @@ fn try_sift_homography(
     if raw_matches < 8 {
         return Err(CoreError::AlignmentFailed(format!(
             "too few descriptor matches ({raw_matches})"
-        )));
+        ))
+        .into());
     }
 
     let (inlier_matches, h_opt) = estimate_homography_ransac(&matches, 4.0);
@@ -335,7 +395,9 @@ fn try_sift_homography(
         } else {
             format!("distortion {distortion:.1}x")
         };
-        return Err(CoreError::AlignmentFailed(format!("{POOR_MATCH}: {points}, {shape}")));
+        return Err(MatchFailure::Poor(CoreError::AlignmentFailed(format!(
+            "{POOR_MATCH}: {points}, {shape}"
+        ))));
     }
 
     let (scale_factor, rotation_deg, center_shift_px, dx, dy) = homography_diagnostics(
@@ -520,11 +582,22 @@ fn homography_diagnostics(
     dst_w: f64,
     dst_h: f64,
 ) -> (f32, f32, f32, f32, f32) {
-    let norm = if h[2][2].abs() > 1e-9 { h[2][2] } else { 1.0 };
-    let a = h[0][0] / norm;
-    let b = h[0][1] / norm;
-    let c = h[1][0] / norm;
-    let d = h[1][1] / norm;
+    // Scale and rotation come from the local Jacobian at the centre: the raw matrix terms describe
+    // the image corner, which perspective makes very different from the board in a tilted shot.
+    let (cx, cy) = (src_w * 0.5, src_h * 0.5);
+    let wd = h[2][0] * cx + h[2][1] * cy + h[2][2];
+    let (a, b, c, d) = if wd.abs() < 1e-9 {
+        (0.0, 0.0, 0.0, 0.0)
+    } else {
+        let u = (h[0][0] * cx + h[0][1] * cy + h[0][2]) / wd;
+        let v = (h[1][0] * cx + h[1][1] * cy + h[1][2]) / wd;
+        (
+            (h[0][0] - u * h[2][0]) / wd,
+            (h[0][1] - u * h[2][1]) / wd,
+            (h[1][0] - v * h[2][0]) / wd,
+            (h[1][1] - v * h[2][1]) / wd,
+        )
+    };
     let det = (a * d - b * c).abs();
     let expected_scale = (dst_w / src_w.max(1.0)).max(1e-6);
     let scale = (det.sqrt() / expected_scale) as f32;
@@ -633,18 +706,20 @@ fn evaluate_quality(
         let pct = ((scale - 1.0) * 100.0).round();
         guidance.push(format!("Move closer (~{pct:.0}%) to lock parallax"));
     }
+    // dx > 0: the capture's centre lands right of the reference's, so the camera is aimed too far
+    // right. Moving the board instead has to go the opposite way.
     if shift_px > max_shift {
         if dx.abs() > dy.abs() {
             guidance.push(if dx > 0.0 {
-                "Shift board/camera left".into()
+                "Shift camera left (or board right)".into()
             } else {
-                "Shift board/camera right".into()
+                "Shift camera right (or board left)".into()
             });
         } else {
             guidance.push(if dy > 0.0 {
-                "Shift board/camera up".into()
+                "Shift camera up (or board down)".into()
             } else {
-                "Shift board/camera down".into()
+                "Shift camera down (or board up)".into()
             });
         }
     }
@@ -846,7 +921,17 @@ pub struct LiveAlignmentScore {
     pub board_quad_norm: Option<[(f32, f32); 4]>,
 }
 
+/// Nothing measures how well hand-placed corners fit (four points always fit exactly), so a manual
+/// alignment reports a middling confidence rather than a measured one.
+const MANUAL_CONFIDENCE: f32 = 50.0;
+
 /// Aligns `uut` to `golden` using 4 user-clicked normalized `(0..1)` points in thermal-FOV space.
+///
+/// `uut_pts_norm` are positions on the capture AS TAKEN, i.e. on its own unwarped thermal-FOV
+/// picture (`uut.extract_thermal_fov_rgb`), never on an already aligned one. `gold_pts_norm` are
+/// the same four places, in the same order, on the reference's thermal-FOV picture.
+///
+/// Corner sets that would mirror, fold or badly distort the capture are refused.
 pub fn align_with_manual_points(
     golden: &ThermalFrame,
     uut: &ThermalFrame,
@@ -859,30 +944,31 @@ pub fn align_with_manual_points(
     let fov_w = fov_w_u32 as f64;
     let fov_h = fov_h_u32 as f64;
 
-    let mut src_px = [(0.0f64, 0.0f64); 4];
-    let mut dst_px = [(0.0f64, 0.0f64); 4];
-    for i in 0..4 {
-        src_px[i] = (
-            uut_pts_norm[i].0 as f64 * fov_w,
-            uut_pts_norm[i].1 as f64 * fov_h,
-        );
-        dst_px[i] = (
-            gold_pts_norm[i].0 as f64 * fov_w,
-            gold_pts_norm[i].1 as f64 * fov_h,
-        );
-    }
+    // Solved in each frame's own thermal pixels, which are square in both.
+    let to_px = |pts: [(f32, f32); 4], frame: &ThermalFrame| {
+        pts.map(|(x, y)| {
+            (
+                x as f64 * frame.thermal_width as f64,
+                y as f64 * frame.thermal_height as f64,
+            )
+        })
+    };
+    let src_px = to_px(uut_pts_norm, uut);
+    let dst_px = to_px(gold_pts_norm, golden);
 
-    let h_fov_rgb = solve_homography_4pt(&src_px, &dst_px).ok_or_else(|| {
+    let mut h_thermal = solve_homography_4pt(&src_px, &dst_px).ok_or_else(|| {
         CoreError::AlignmentFailed(
             "manual points are collinear or degenerate — pick 4 distinct corners".into(),
         )
     })?;
-
-    let sx = fov_w / golden.thermal_width as f64;
-    let sy = fov_h / golden.thermal_height as f64;
-    let s_up = [[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]];
-    let s_dn = [[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]];
-    let mut h_thermal = mat3_mul(&s_dn, &mat3_mul(&h_fov_rgb, &s_up));
+    let distortion =
+        homography_distortion(&h_thermal, uut.thermal_width as f64, uut.thermal_height as f64);
+    if !distortion.is_finite() || distortion > POOR_MATCH_MAX_DISTORTION {
+        return Err(CoreError::AlignmentFailed(
+            "the corners would mirror or badly distort the capture — place the same four corners in the same order on both pictures".into(),
+        ));
+    }
+    let h_fov_rgb = fov_homography(&h_thermal, golden, uut, fov_w_u32, fov_h_u32);
 
     let golden_fov_rgb = golden.extract_thermal_fov_rgb(profile.parallax_offset, fov_w_u32, fov_h_u32);
     let uut_fov_rgb = uut.extract_thermal_fov_rgb(profile.parallax_offset, fov_w_u32, fov_h_u32);
@@ -937,7 +1023,7 @@ pub fn align_with_manual_points(
         rotation_deg,
         center_shift_px,
         thermal_polish_px: (polish_dx, polish_dy),
-        confidence_score: 100.0,
+        confidence_score: MANUAL_CONFIDENCE,
         passed: true,
         guidance: vec!["Manual 4-point alignment applied".into()],
         method: AlignmentMethod::Manual,

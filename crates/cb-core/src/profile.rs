@@ -77,6 +77,61 @@ impl Default for AnomalyThresholds {
     }
 }
 
+/// Largest temperature difference a Hot or Cold limit may ask for.
+const MAX_DELTA_LIMIT_C: f32 = 200.0;
+/// Calibrated video scales end at 500 °C, so a higher alarm could never fire.
+const MAX_ALARM_C: f32 = 500.0;
+const MAX_SPATIAL_TOLERANCE_PX: usize = 16;
+/// About 1.5% of a 160x120 frame. A large minimum can still hide a small hot component, so this
+/// only rules out values that would hide nearly anything.
+const MAX_MIN_BLOB_PIXELS: usize = 300;
+
+fn hot_limit_ok(v: f32) -> bool {
+    v > 0.0 && v <= MAX_DELTA_LIMIT_C
+}
+
+fn cold_limit_ok(v: f32) -> bool {
+    (-MAX_DELTA_LIMIT_C..0.0).contains(&v)
+}
+
+fn alarm_ok(v: f32) -> bool {
+    v > 0.0 && v <= MAX_ALARM_C
+}
+
+impl AnomalyThresholds {
+    /// The values analysis uses: any setting outside the allowed range is replaced by its default.
+    /// Boards saved by older versions are read without validation, and such a value could switch
+    /// detection off without any sign of it.
+    pub(crate) fn sanitized(&self) -> Self {
+        let d = Self::default();
+        let keep = |ok: bool, v: f32, fallback: f32| if ok { v } else { fallback };
+        Self {
+            hot_abs_delta_c: keep(hot_limit_ok(self.hot_abs_delta_c), self.hot_abs_delta_c, d.hot_abs_delta_c),
+            hot_rel_delta_c: keep(hot_limit_ok(self.hot_rel_delta_c), self.hot_rel_delta_c, d.hot_rel_delta_c),
+            cold_abs_delta_c: keep(cold_limit_ok(self.cold_abs_delta_c), self.cold_abs_delta_c, d.cold_abs_delta_c),
+            cold_rel_delta_c: keep(cold_limit_ok(self.cold_rel_delta_c), self.cold_rel_delta_c, d.cold_rel_delta_c),
+            max_temp_alarm_c: keep(alarm_ok(self.max_temp_alarm_c), self.max_temp_alarm_c, d.max_temp_alarm_c),
+            spatial_tolerance_px: if self.spatial_tolerance_px <= MAX_SPATIAL_TOLERANCE_PX {
+                self.spatial_tolerance_px
+            } else {
+                d.spatial_tolerance_px
+            },
+            min_blob_pixels: if (1..=MAX_MIN_BLOB_PIXELS).contains(&self.min_blob_pixels) {
+                self.min_blob_pixels
+            } else {
+                d.min_blob_pixels
+            },
+        }
+    }
+}
+
+/// Whether the rectangle covers at least one pixel centre of a 160x120 thermal frame.
+fn covers_a_pixel(r: &RectNorm) -> bool {
+    (0..120).any(|y| {
+        (0..160).any(|x| r.contains((x as f32 + 0.5) / 160.0, (y as f32 + 0.5) / 120.0))
+    })
+}
+
 /// Portable Board Profile configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardProfile {
@@ -142,6 +197,11 @@ impl BoardProfile {
 
     pub fn validate(&self) -> Result<(), CoreError> {
         let id = self.id.trim();
+        if id != self.id {
+            return Err(CoreError::InvalidProfile(
+                "profile id must not start or end with a space".into(),
+            ));
+        }
         if id.is_empty() || id.chars().count() > 128 || id.chars().any(char::is_control) {
             return Err(CoreError::InvalidProfile(
                 "profile id must be 1..=128 non-control characters".into(),
@@ -158,6 +218,11 @@ impl BoardProfile {
             ));
         }
         validate_rect(&self.board_roi, "board_roi")?;
+        if !covers_a_pixel(&self.board_roi) {
+            return Err(CoreError::InvalidProfile(
+                "the board area is too small: it contains no pixel of the thermal image".into(),
+            ));
+        }
         if !self.parallax_offset.0.is_finite()
             || !self.parallax_offset.1.is_finite()
             || !(-2000.0..=2000.0).contains(&self.parallax_offset.0)
@@ -199,15 +264,40 @@ impl BoardProfile {
                 "thresholds must be finite numbers".into(),
             ));
         }
-        if th.spatial_tolerance_px > 16 {
+        for (ok, setting) in [
+            (hot_limit_ok(th.hot_abs_delta_c), "Hot limit against the reference (hot_abs_delta_c)"),
+            (hot_limit_ok(th.hot_rel_delta_c), "Hot limit against the rest of the board (hot_rel_delta_c)"),
+        ] {
+            if !ok {
+                return Err(CoreError::InvalidProfile(format!(
+                    "{setting} must be more than 0 and at most {MAX_DELTA_LIMIT_C} °C"
+                )));
+            }
+        }
+        for (ok, setting) in [
+            (cold_limit_ok(th.cold_abs_delta_c), "Cold limit against the reference (cold_abs_delta_c)"),
+            (cold_limit_ok(th.cold_rel_delta_c), "Cold limit against the rest of the board (cold_rel_delta_c)"),
+        ] {
+            if !ok {
+                return Err(CoreError::InvalidProfile(format!(
+                    "{setting} must be below 0 and at least -{MAX_DELTA_LIMIT_C} °C"
+                )));
+            }
+        }
+        if !alarm_ok(th.max_temp_alarm_c) {
+            return Err(CoreError::InvalidProfile(format!(
+                "Maximum temperature alarm (max_temp_alarm_c) must be more than 0 and at most {MAX_ALARM_C} °C"
+            )));
+        }
+        if th.spatial_tolerance_px > MAX_SPATIAL_TOLERANCE_PX {
             return Err(CoreError::InvalidProfile(
                 "spatial_tolerance_px must be at most 16".into(),
             ));
         }
-        if th.min_blob_pixels > 1_000_000 {
-            return Err(CoreError::InvalidProfile(
-                "min_blob_pixels must be at most 1_000_000".into(),
-            ));
+        if !(1..=MAX_MIN_BLOB_PIXELS).contains(&th.min_blob_pixels) {
+            return Err(CoreError::InvalidProfile(format!(
+                "Smallest reported spot (min_blob_pixels) must be between 1 and {MAX_MIN_BLOB_PIXELS} pixels"
+            )));
         }
         if self.exclusion_zones.len() > 256 || self.functional_zones.len() > 256 {
             return Err(CoreError::InvalidProfile(

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { api } from "../../api";
+import { readReferenceScale, sameScale } from "../../captureMethods";
 import { formatGuidance, useI18n, type Locale } from "../../i18n";
 import { captureVideoFrameCanvas, safeFileStem, saveCanvasSnapshot } from "../../snapshot";
 import type { AlignmentMode, BoardSide, LiveAlignmentScore, ProfileRecord } from "../../types";
@@ -7,10 +8,12 @@ import { Button, Field, Icon, NumberInput, Segmented, Select, Slider, Spinner, S
 import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
 import styles from "./LiveView.module.css";
+import { classifyStreamError, readCameraChoice, writeCameraChoice, type ErrKind } from "./cameraChoice";
+import { formatTaken } from "./cameraFiles";
 import { strings } from "./strings";
 import type { CaptureTarget } from "../../state/cameraWatch";
 import { useFlirStorage } from "./useFlirStorage";
-import { CLIP_LIMIT, COLOUR_LIMIT, usePreflight } from "./usePreflight";
+import { clipFinding, COLOUR_LIMIT, usePreflight } from "./usePreflight";
 import { useUvcCalibration } from "./useUvcCalibration";
 
 export interface LiveViewProps {
@@ -23,7 +26,6 @@ export interface LiveViewProps {
 }
 
 type Strings = (typeof strings)["en"];
-type ErrKind = "none" | "denied" | "busy" | "lost" | "other";
 type Cam = { state: "off" } | { state: "starting" } | { state: "live" } | { state: "error"; kind: ErrKind };
 
 const FRAME_W = 640;
@@ -32,7 +34,6 @@ const LOOP_MS = 450;
 const ERROR_STREAK = 5;
 const MINUS = "−";
 
-const PREF_CAMERA = "cb-live-camera";
 const PREF_OUTLINE = "cb-live-outline";
 const PREF_SOUND = "cb-live-sound";
 
@@ -51,24 +52,16 @@ function writePref(key: string, value: string) {
   }
 }
 
-function classify(e: unknown): ErrKind {
-  const name = e && typeof e === "object" && "name" in e ? String((e as { name: unknown }).name) : "";
-  if (name === "NotFoundError" || name === "OverconstrainedError" || name === "DevicesNotFoundError") return "none";
-  if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") return "denied";
-  if (name === "NotReadableError" || name === "AbortError" || name === "TrackStartError") return "busy";
-  return "other";
-}
-
 const fmt = (n: number, digits: number) => n.toFixed(digits).replace("-", MINUS);
 
 /** The short, readable-from-a-metre version of one backend guidance line. */
 function headline(line: string, s: Strings, locale: Locale): string {
   if (/^Move closer/.test(line)) return s.closer;
   if (/^Move farther/.test(line)) return s.farther;
-  if (line === "Shift board/camera left") return s.left;
-  if (line === "Shift board/camera right") return s.right;
-  if (line === "Shift board/camera up") return s.up;
-  if (line === "Shift board/camera down") return s.down;
+  if (line.startsWith("Shift camera left")) return s.left;
+  if (line.startsWith("Shift camera right")) return s.right;
+  if (line.startsWith("Shift camera up")) return s.up;
+  if (line.startsWith("Shift camera down")) return s.down;
   const rot = line.match(/^Rotate board by (-?[\d.]+)/);
   if (rot) {
     const deg = fmt(Number(rot[1]), 1);
@@ -101,7 +94,8 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
   const toast = useToast();
   const flir = useFlirStorage({
     autoImportDefault: true,
-    onImported: (path) => onImportCapture(path),
+    getTarget: () => ({ boardId: record.profile.id, side }),
+    onImported: (path, target) => onImportCapture(path, target ?? undefined),
   });
   const uvcCal = useUvcCalibration();
   const profileId = record.profile.id;
@@ -113,7 +107,7 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
   const [attempt, setAttempt] = useState(0);
   const [session, setSession] = useState(0);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const [deviceId, setDeviceId] = useState(() => readPref(PREF_CAMERA) ?? "");
+  const [deviceId, setDeviceId] = useState(() => readCameraChoice().id);
   const [activeId, setActiveId] = useState("");
   const [outline, setOutline] = useState(() => {
     const n = Number(readPref(PREF_OUTLINE));
@@ -138,17 +132,24 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
 
   const live = cam.state === "live";
   // Pre-flight for "Capture calibrated (.fff)": the same checks as the Calibrated video dialog.
-  const preflight = usePreflight(videoRef, live);
+  const preflight = usePreflight(videoRef, live, uvcCal.maskHud);
+  const clip = preflight && clipFinding(preflight);
+  const refScale = readReferenceScale(profileId, side, refFile);
+  const scaleDiffers = !!refScale && !sameScale(refScale, { tMin: uvcCal.tMin, tMax: uvcCal.tMax });
   const calColour = !!preflight && preflight.colourFrac > COLOUR_LIMIT;
   const calProblem = !uvcCal.validRange
     ? s.uvcRangeInvalid
     : calColour
       ? s.chkColour(Math.round(preflight!.colourFrac * 100))
-      : preflight && preflight.highFrac > CLIP_LIMIT
-        ? s.chkClipHigh(Math.round(preflight.highFrac * 100))
-        : preflight && preflight.lowFrac > CLIP_LIMIT
-          ? s.chkClipLow(Math.round(preflight.lowFrac * 100))
-          : null;
+      : !clip
+        ? null
+        : clip.end === "high"
+          ? clip.spot
+            ? s.chkSpotHigh
+            : s.chkClipHigh(clip.pct)
+          : clip.spot
+            ? s.chkSpotLow
+            : s.chkClipLow(clip.pct);
 
   useEffect(() => {
     mounted.current = true;
@@ -204,6 +205,13 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
     if (devices.length > 0 && c.state === "error" && c.kind === "none") start();
   }, [devices.length, start]);
 
+  // A chosen camera that was missing is plugged in again.
+  const chosenPresent = !!deviceId && devices.some((d) => d.deviceId === deviceId);
+  useEffect(() => {
+    const c = camRef.current;
+    if (chosenPresent && c.state === "error" && c.kind === "missing") start();
+  }, [chosenPresent, start]);
+
   // The stream. Every path that ends it stops every track, even when getUserMedia answers late.
   useEffect(() => {
     if (!wantOn) {
@@ -243,19 +251,14 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
         }
         if (cancelled) return;
         setActiveId(track?.getSettings().deviceId ?? "");
+        // So a later "missing" message can name the camera.
+        if (deviceId && track?.label) writeCameraChoice(deviceId, track.label);
         setSession((n) => n + 1);
         setCam({ state: "live" });
         void refreshDevices();
       } catch (e) {
         if (cancelled) return;
-        const kind = classify(e);
-        const name = e && typeof e === "object" && "name" in e ? String((e as { name: unknown }).name) : "";
-        if (deviceId && name === "OverconstrainedError") {
-          // the camera that was chosen last time is gone: use the default one
-          setDeviceId("");
-          return;
-        }
-        setCam({ state: "error", kind });
+        setCam({ state: "error", kind: classifyStreamError(e, deviceId) });
       }
     })();
 
@@ -358,7 +361,12 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
   // What the one big instruction says
   let title: string;
   let help: string[] = [];
-  if (cam.state === "error") {
+  const missing = cam.state === "error" && cam.kind === "missing";
+  const missingName = readCameraChoice().label || s.missingUnnamed;
+  if (missing) {
+    title = s.missingTitle;
+    help = [s.missingHelp(missingName)];
+  } else if (cam.state === "error") {
     const k = cam.kind;
     title = k === "none" ? s.noCameraTitle : k === "denied" ? s.deniedTitle : k === "busy" ? s.busyTitle : k === "lost" ? s.lostTitle : s.otherTitle;
     help = [k === "none" ? s.noCameraHelp : k === "denied" ? s.deniedHelp : k === "busy" ? s.busyHelp : k === "lost" ? s.lostHelp : s.otherHelp];
@@ -380,8 +388,9 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
 
   const pickCamera = (id: string) => {
     setDeviceId(id);
-    writePref(PREF_CAMERA, id);
+    writeCameraChoice(id, devices.find((d) => d.deviceId === id)?.label ?? "");
     setWantOn(true);
+    setAttempt((a) => a + 1);
   };
 
   const camValue = deviceId || activeId;
@@ -445,6 +454,7 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
           {help.map((h) => (
             <p key={h} className={styles.help}>{h}</p>
           ))}
+          {missing && <Button onClick={() => pickCamera("")}>{s.useDefaultCamera}</Button>}
 
           {live && (
             <div className={styles.meter}>
@@ -489,6 +499,9 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
           <Field label={s.camera}>
             <Select value={camValue} onChange={(e) => pickCamera(e.target.value)} disabled={devices.length === 0}>
               {devices.length === 0 && <option value="">{s.noCameraOption}</option>}
+              {missing && !devices.some((d) => d.deviceId === deviceId) && (
+                <option value={deviceId}>{s.missingOption(missingName)}</option>
+              )}
               {devices.map((d, i) => (
                 <option key={d.deviceId || i} value={d.deviceId}>
                   {d.label || s.cameraN(i + 1)}
@@ -542,10 +555,31 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
             {flir.activeCamera && (
               <Switch
                 checked={flir.autoImport}
+                disabled={!flir.activeCamera.is_flir}
                 label={s.autoImport}
                 onChange={flir.setAutoImport}
               />
             )}
+            {flir.activeCamera && !flir.activeCamera.is_flir && (
+              <p className={styles.flirStatus} role="alert">
+                {s.usbNotFlir(flir.activeCamera.friendly_name || flir.activeCamera.description || "USB")}
+              </p>
+            )}
+            {flir.listError && (
+              <p className={styles.flirStatus} role="alert">
+                {s.listFailed(flir.listError)} <Button size="sm" onClick={() => void flir.retryListing()}>{s.retry}</Button>
+              </p>
+            )}
+            {flir.watchError && (
+              <p className={styles.flirStatus} role="alert">
+                {s.watchFailed(flir.watchError)}{" "}
+                <Button size="sm" onClick={() => flir.setAutoImport(true)}>{s.retry}</Button>
+              </p>
+            )}
+            {flir.activeCamera?.is_flir && flir.selectedCapture && (
+              <p className={styles.flirStatus}>{s.latestFile(formatTaken(flir.selectedCapture, locale))}</p>
+            )}
+            {flir.activeCamera && flir.truncated && <p className={styles.flirStatus}>{s.listTruncated}</p>}
           </div>
           <div className={styles.flirBox}>
             <div className={styles.flirRow}>
@@ -584,6 +618,20 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
                 {calProblem}
               </p>
             )}
+            {scaleDiffers && (
+              <p className={styles.warn} role="status" data-testid="aim-cal-scale">
+                {s.chkRefScaleDiffers(refScale.tMin, refScale.tMax)}{" "}
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    uvcCal.setTMin(refScale.tMin);
+                    uvcCal.setTMax(refScale.tMax);
+                  }}
+                >
+                  {s.useRefScale}
+                </Button>
+              </p>
+            )}
           </div>
         </div>
 
@@ -596,7 +644,8 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
               void uvcCal.captureAndImport(
                 videoRef.current,
                 `${record.profile.name || "board"}-${side}-uvc`,
-                onImportCapture,
+                // The scale is not passed on: a side open in Aim already has its reference.
+                (path) => onImportCapture(path, { boardId: profileId, side }),
               )
             }
           >
@@ -604,7 +653,7 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
           </Button>
           {flir.activeCamera && (
             <Button
-              disabled={!flir.selectedCapture || flir.importing}
+              disabled={flir.importing || !flir.activeCamera.is_flir}
               onClick={() => void flir.importSelected()}
             >
               {flir.importing ? s.importingCapture : s.importLatest}

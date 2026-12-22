@@ -52,6 +52,12 @@ export function formatGuidance(lines: string[], locale: Locale): string[] {
     if (line === "Fixed-stand thermal alignment applied") {
       return "Применено совмещение по тепловому изображению (штатив)";
     }
+    if (line.startsWith("The photos did not match")) {
+      return "Фотографии не совпали: плата и сторона не подтверждены (сравнение только по температуре)";
+    }
+    if (line.startsWith("Thermal alignment did not settle")) {
+      return "Совмещение по тепловому изображению не сошлось: сдвиньте плату на штативе ближе к её положению на эталоне";
+    }
     if (line.startsWith("Align board inside frame — searching")) {
       return "Поместите плату в кадр — поиск ключевых точек...";
     }
@@ -61,6 +67,11 @@ export function formatGuidance(lines: string[], locale: Locale): string[] {
     if (line.startsWith("Hold steady")) {
       return "Держите камеру ровнее — расчёт положения...";
     }
+    if (line === "Shift camera left (or board right)") return "Сдвиньте камеру влево (или плату вправо)";
+    if (line === "Shift camera right (or board left)") return "Сдвиньте камеру вправо (или плату влево)";
+    if (line === "Shift camera up (or board down)") return "Сдвиньте камеру вверх (или плату вниз)";
+    if (line === "Shift camera down (or board up)") return "Сдвиньте камеру вниз (или плату вверх)";
+    // Reports saved by earlier versions
     if (line === "Shift board/camera left") return "Сдвиньте камеру/плату влево";
     if (line === "Shift board/camera right") return "Сдвиньте камеру/плату вправо";
     if (line === "Shift board/camera up") return "Сдвиньте камеру/плату вверх";
@@ -79,6 +90,16 @@ export function formatGuidance(lines: string[], locale: Locale): string[] {
   });
 }
 
+/** A refused hand alignment, which is shown as the backend words it. */
+export function formatManualError(message: string, locale: Locale): string {
+  if (locale === "en") return message;
+  if (/would mirror or badly distort/.test(message)) {
+    return "С такими углами снимок был бы отражён или сильно искажён: отметьте одни и те же четыре угла в одном порядке на обеих картинках.";
+  }
+  if (/collinear or degenerate/.test(message)) return "Точки совпадают или лежат на одной прямой: отметьте четыре разных угла.";
+  return message;
+}
+
 export function formatAnomalyHints(
   a: ThermalAnomaly,
   medianDelta: number,
@@ -86,15 +107,21 @@ export function formatAnomalyHints(
 ): string[] {
   if (locale === "en") return a.triage_hints;
   const sign = a.peak_env_delta_c >= 0 ? "+" : "";
+  const atLeast = a.at_scale_max ? "≥ " : "";
   if (a.polarity === "hot") {
+    // The hottest pixel and the largest difference can be two different spots.
+    const over = a.peak_env_delta_c > 0 ? ` (до ${sign}${a.peak_env_delta_c.toFixed(1)}°C выше эталона)` : "";
     return [
-      `Горячая точка ${a.peak_uut_c.toFixed(1)}°C (${sign}${a.peak_env_delta_c.toFixed(1)}°C от эталона).`,
+      `Горячая точка ${atLeast}${a.peak_uut_c.toFixed(1)}°C${over}.`,
+      ...(a.at_scale_max
+        ? ["Показание на верхней границе шкалы: деталь может быть намного горячее. Переснимите с более высоким максимумом шкалы."]
+        : []),
       "Проверьте сопротивление на землю соседней шины (исключите пробой MLCC или КЗ нагрузки перед заменой греющейся ИС/стабилизатора).",
       "Уточните, является ли нагрев первичным дефектом или следствием ограничения тока.",
     ];
   }
   const hints = [
-    `Холодная зона ${a.peak_uut_c.toFixed(1)}°C (${sign}${a.peak_env_delta_c.toFixed(1)}°C ниже эталона).`,
+    `Холодная зона ${atLeast}${a.peak_uut_c.toFixed(1)}°C (до ${sign}${a.peak_env_delta_c.toFixed(1)}°C относительно эталона).`,
     "Проверьте входное/выходное напряжение шины, предохранители, сигналы EN и затворы MOSFET.",
   ];
   if (medianDelta < -3.0) {

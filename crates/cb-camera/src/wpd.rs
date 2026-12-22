@@ -1,18 +1,18 @@
+use crate::scan::{Children, ObjectMeta, ObjectSource, SCAN_LIMITS, scan_captures};
 use crate::{
-    CameraCaptureItem, CameraDeviceInfo, CameraError, MIN_VALID_EPOCH_MS, is_radiometric_filename,
-    sort_captures_newest_first,
+    CameraCaptureItem, CameraDeviceInfo, CameraError, CaptureListing, MIN_VALID_EPOCH_MS,
+    check_command_result, check_unchanged, is_flir_device,
 };
 use cb_core::flir::MAX_CAPTURE_BYTES;
-use std::collections::VecDeque;
 use windows::Win32::Devices::PortableDevices::{
-    IPortableDevice, IPortableDeviceCapabilities, IPortableDeviceKeyCollection,
-    IPortableDeviceManager, IPortableDeviceProperties, IPortableDeviceValues, PortableDeviceFTM,
+    IPortableDevice, IPortableDeviceCapabilities, IPortableDeviceContent,
+    IPortableDeviceKeyCollection, IPortableDeviceManager, IPortableDeviceProperties, IPortableDeviceValues, PortableDeviceFTM,
     PortableDeviceKeyCollection, PortableDeviceManager, PortableDeviceValues,
     WPD_CATEGORY_STILL_IMAGE_CAPTURE, WPD_CLIENT_NAME, WPD_COMMAND_STILL_IMAGE_CAPTURE_INITIATE,
     WPD_CONTENT_TYPE_FOLDER, WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT, WPD_DEVICE_OBJECT_ID,
     WPD_OBJECT_CONTENT_TYPE, WPD_OBJECT_DATE_MODIFIED, WPD_OBJECT_NAME,
     WPD_OBJECT_ORIGINAL_FILE_NAME, WPD_OBJECT_SIZE, WPD_PROPERTY_COMMON_COMMAND_CATEGORY,
-    WPD_PROPERTY_COMMON_COMMAND_ID, WPD_RESOURCE_DEFAULT,
+    WPD_PROPERTY_COMMON_COMMAND_ID, WPD_PROPERTY_COMMON_HRESULT, WPD_RESOURCE_DEFAULT,
 };
 use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
@@ -189,10 +189,7 @@ pub fn list_cameras() -> Result<Vec<CameraDeviceInfo>, CameraError> {
         let manufacturer = query_device_string(&mgr, dev_pcw, DeviceStringKind::Manufacturer);
         let description = query_device_string(&mgr, dev_pcw, DeviceStringKind::Description);
 
-        let is_flir = device_id.to_ascii_lowercase().contains("vid_09cb")
-            || manufacturer.to_ascii_lowercase().contains("flir")
-            || friendly_name.to_ascii_lowercase().contains("flir")
-            || description.to_ascii_lowercase().contains("flir");
+        let is_flir = is_flir_device(&device_id, &manufacturer, &friendly_name, &description);
 
         let supports_remote_capture = if is_flir {
             match open_device(&device_id) {
@@ -244,28 +241,29 @@ fn read_prop_string(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<S
     if s.is_empty() { None } else { Some(s) }
 }
 
-fn read_prop_u64(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> u64 {
+/// `None` if the property is missing or unreadable, which is not the same as zero.
+fn read_prop_u64(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<u64> {
     if let Ok(v) = unsafe { vals.GetUnsignedLargeIntegerValue(key) } {
-        return v;
+        return Some(v);
     }
     if let Ok(v) = unsafe { vals.GetUnsignedIntegerValue(key) } {
-        return v as u64;
+        return Some(v as u64);
     }
     if let Ok(mut pv) = unsafe { vals.GetValue(key) } {
         let out = unsafe {
             let vt = pv.Anonymous.Anonymous.vt;
             if vt == VT_UI8 {
-                pv.Anonymous.Anonymous.Anonymous.uhVal
+                Some(pv.Anonymous.Anonymous.Anonymous.uhVal)
             } else if vt == VT_UI4 {
-                pv.Anonymous.Anonymous.Anonymous.ulVal as u64
+                Some(pv.Anonymous.Anonymous.Anonymous.ulVal as u64)
             } else {
-                0
+                None
             }
         };
         let _ = unsafe { PropVariantClear(&mut pv) };
         return out;
     }
-    0
+    None
 }
 
 fn read_prop_date_ms(vals: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<i64> {
@@ -305,174 +303,190 @@ fn read_object_meta(
     props: &IPortableDeviceProperties,
     keys: &IPortableDeviceKeyCollection,
     object_id: &str,
-) -> Option<(String, GUID, u64, Option<i64>)> {
+) -> Option<ObjectMeta> {
     let obj_h = HSTRING::from(object_id);
+    // SAFETY: `obj_h` is a NUL-terminated string that outlives the call.
     let vals = unsafe { props.GetValues(PCWSTR(obj_h.as_ptr()), keys) }.ok()?;
     let name = read_prop_string(&vals, &WPD_OBJECT_ORIGINAL_FILE_NAME)
-        .or_else(|| read_prop_string(&vals, &WPD_OBJECT_NAME))
-        .unwrap_or_default();
-    let content_type = unsafe { vals.GetGuidValue(&WPD_OBJECT_CONTENT_TYPE) }.unwrap_or_default();
-    let size = read_prop_u64(&vals, &WPD_OBJECT_SIZE);
-    let modified_ms = read_prop_date_ms(&vals, &WPD_OBJECT_DATE_MODIFIED);
-    Some((name, content_type, size, modified_ms))
+        .or_else(|| read_prop_string(&vals, &WPD_OBJECT_NAME));
+    // SAFETY: the key is a static PROPERTYKEY and `vals` is a live COM object.
+    let content_type = unsafe { vals.GetGuidValue(&WPD_OBJECT_CONTENT_TYPE) }.ok();
+    Some(ObjectMeta {
+        name,
+        is_container: content_type.map(|t: GUID| {
+            t == WPD_CONTENT_TYPE_FOLDER || t == WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT
+        }),
+        size: read_prop_u64(&vals, &WPD_OBJECT_SIZE),
+        modified_epoch_ms: read_prop_date_ms(&vals, &WPD_OBJECT_DATE_MODIFIED),
+    })
 }
 
-pub fn list_captures(
+struct WpdSource {
+    content: IPortableDeviceContent,
+    props: IPortableDeviceProperties,
+    keys: IPortableDeviceKeyCollection,
+}
+
+impl ObjectSource for WpdSource {
+    fn children(&self, parent_id: &str, max: usize) -> Children {
+        let mut out = Children::default();
+        let parent_h = HSTRING::from(parent_id);
+        // SAFETY: `parent_h` is a NUL-terminated string that outlives the call.
+        let enum_ids =
+            unsafe { self.content.EnumObjects(0, PCWSTR(parent_h.as_ptr()), None) };
+        let Ok(enum_ids) = enum_ids else {
+            out.failed = true;
+            return out;
+        };
+
+        loop {
+            let mut batch = [PWSTR::null(); 32];
+            let mut fetched = 0u32;
+            // SAFETY: the device writes at most `batch.len()` pointers and their count.
+            let hr = unsafe { enum_ids.Next(&mut batch, &mut fetched) };
+            out.failed |= hr.is_err();
+            // Every returned string is freed, including any beyond `max`.
+            for raw in batch.into_iter().take(fetched as usize) {
+                // SAFETY: `raw` is null or a CoTaskMem string that we now own.
+                let id = unsafe { pwstr_to_string_and_free(raw) };
+                if out.ids.len() < max {
+                    out.ids.push(id);
+                } else {
+                    out.more = true;
+                }
+            }
+            if hr.is_err() || fetched == 0 || hr == S_FALSE || out.more {
+                return out;
+            }
+        }
+    }
+
+    fn meta(&self, object_id: &str) -> Option<ObjectMeta> {
+        read_object_meta(&self.props, &self.keys, object_id)
+    }
+}
+
+pub fn list_captures_detailed(
     device_id: &str,
     limit: Option<usize>,
-) -> Result<Vec<CameraCaptureItem>, CameraError> {
+) -> Result<CaptureListing, CameraError> {
     let _com = ComGuard::init()?;
     let device = open_device(device_id)?;
     let res = (|| {
+        // SAFETY: `device` is open and COM is initialised for this thread.
         let content = unsafe { device.Content() }.map_err(|e| map_werr("get WPD content", e))?;
+        // SAFETY: `content` is a live COM object.
         let props =
             unsafe { content.Properties() }.map_err(|e| map_werr("get WPD properties", e))?;
-        let keys = build_capture_keys()?;
-
-        const MAX_WPD_CONTAINERS: usize = 256;
-        const MAX_WPD_OBJECTS_SCANNED: usize = 4096;
-
-        let mut captures = Vec::new();
-        let mut queue: VecDeque<(String, String, usize)> = VecDeque::new();
-        let mut containers_visited = 0usize;
-        let mut objects_scanned = 0usize;
-        queue.push_back((
-            unsafe { WPD_DEVICE_OBJECT_ID.to_string() }.unwrap_or_else(|_| "DEVICE".into()),
-            String::new(),
-            0,
-        ));
-
-        'traverse: while let Some((parent_id, folder_path, depth)) = queue.pop_front() {
-            if depth >= 5 || containers_visited >= MAX_WPD_CONTAINERS {
-                continue;
-            }
-            containers_visited += 1;
-            let parent_h = HSTRING::from(&parent_id);
-            let Ok(enum_ids) =
-                (unsafe { content.EnumObjects(0, PCWSTR(parent_h.as_ptr()), None) })
-            else {
-                continue;
-            };
-
-            loop {
-                let mut batch = [PWSTR::null(); 32];
-                let mut fetched = 0u32;
-                let hr = unsafe { enum_ids.Next(&mut batch, &mut fetched) };
-                if hr.is_err() || fetched == 0 {
-                    break;
-                }
-                for raw in batch.into_iter().take(fetched as usize) {
-                    let obj_id = unsafe { pwstr_to_string_and_free(raw) };
-                    if obj_id.is_empty() || objects_scanned >= MAX_WPD_OBJECTS_SCANNED {
-                        continue;
-                    }
-                    objects_scanned += 1;
-                    let Some((name, ctype, size, modified_ms)) =
-                        read_object_meta(&props, &keys, &obj_id)
-                    else {
-                        continue;
-                    };
-
-                    let is_container = ctype == WPD_CONTENT_TYPE_FOLDER
-                        || ctype == WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT;
-                    if is_container {
-                        if name.eq_ignore_ascii_case("doupdate") {
-                            continue;
-                        }
-                        if containers_visited + queue.len() < MAX_WPD_CONTAINERS {
-                            let next_path = if folder_path.is_empty() {
-                                name
-                            } else if name.is_empty() {
-                                folder_path.clone()
-                            } else {
-                                format!("{folder_path}/{name}")
-                            };
-                            queue.push_back((obj_id, next_path, depth + 1));
-                        }
-                    } else if is_radiometric_filename(&name) && size > 0 {
-                        captures.push(CameraCaptureItem {
-                            object_id: obj_id,
-                            file_name: name,
-                            folder_path: folder_path.clone(),
-                            size_bytes: size,
-                            modified_epoch_ms: modified_ms,
-                        });
-                    }
-                }
-                if objects_scanned >= MAX_WPD_OBJECTS_SCANNED {
-                    break 'traverse;
-                }
-                if hr == S_FALSE {
-                    break;
-                }
-            }
-        }
-
-        sort_captures_newest_first(&mut captures);
-        if let Some(max) = limit {
-            captures.truncate(max);
-        }
-        Ok(captures)
+        let source = WpdSource {
+            content,
+            props,
+            keys: build_capture_keys()?,
+        };
+        // SAFETY: WPD_DEVICE_OBJECT_ID is a static NUL-terminated string.
+        let root =
+            unsafe { WPD_DEVICE_OBJECT_ID.to_string() }.unwrap_or_else(|_| "DEVICE".into());
+        scan_captures(&source, &root, &SCAN_LIMITS, limit)
     })();
+    // SAFETY: `device` is a live COM object.
     let _ = unsafe { device.Close() };
     res
+}
+
+fn read_stream(
+    content: &IPortableDeviceContent,
+    object_id: &str,
+) -> Result<Vec<u8>, CameraError> {
+    // SAFETY: `content` is a live COM object.
+    let resources = unsafe { content.Transfer() }.map_err(|e| map_werr("get WPD transfer", e))?;
+
+    let obj_h = HSTRING::from(object_id);
+    let mut optimal_buf_size = 0u32;
+    let mut stream = None;
+    // SAFETY: `obj_h` outlives the call and both out-parameters are valid locals.
+    unsafe {
+        resources.GetStream(
+            PCWSTR(obj_h.as_ptr()),
+            &WPD_RESOURCE_DEFAULT,
+            STGM_READ.0,
+            &mut optimal_buf_size,
+            &mut stream,
+        )
+    }
+    .map_err(|e| map_werr("open WPD object stream", e))?;
+
+    let stream =
+        stream.ok_or_else(|| CameraError::Backend("WPD GetStream returned null stream".into()))?;
+    let chunk_len = (optimal_buf_size as usize).clamp(16 * 1024, 256 * 1024);
+    let mut chunk = vec![0u8; chunk_len];
+    let mut out = Vec::new();
+
+    loop {
+        let mut read = 0u32;
+        // SAFETY: `chunk` is writable for `chunk_len` bytes and `read` is a valid local.
+        let hr = unsafe {
+            stream.Read(
+                chunk.as_mut_ptr() as *mut _,
+                chunk_len as u32,
+                Some(&mut read),
+            )
+        };
+        if hr.is_err() {
+            return Err(CameraError::Backend(format!(
+                "WPD stream read failed: {hr:?}"
+            )));
+        }
+        if read == 0 {
+            break;
+        }
+        let next_len = out.len() + read as usize;
+        if next_len as u64 > MAX_CAPTURE_BYTES {
+            return Err(CameraError::InvalidRadiometric(
+                "capture file exceeds 64 MiB limit".into(),
+            ));
+        }
+        out.extend_from_slice(&chunk[..read as usize]);
+    }
+    Ok(out)
 }
 
 pub fn read_capture_bytes(device_id: &str, object_id: &str) -> Result<Vec<u8>, CameraError> {
     let _com = ComGuard::init()?;
     let device = open_device(device_id)?;
     let res = (|| {
+        // SAFETY: `device` is open and COM is initialised for this thread.
         let content = unsafe { device.Content() }.map_err(|e| map_werr("get WPD content", e))?;
-        let resources =
-            unsafe { content.Transfer() }.map_err(|e| map_werr("get WPD transfer", e))?;
-
-        let obj_h = HSTRING::from(object_id);
-        let mut optimal_buf_size = 0u32;
-        let mut stream = None;
-        unsafe {
-            resources.GetStream(
-                PCWSTR(obj_h.as_ptr()),
-                &WPD_RESOURCE_DEFAULT,
-                STGM_READ.0,
-                &mut optimal_buf_size,
-                &mut stream,
-            )
-        }
-        .map_err(|e| map_werr("open WPD object stream", e))?;
-
-        let stream = stream
-            .ok_or_else(|| CameraError::Backend("WPD GetStream returned null stream".into()))?;
-        let chunk_len = (optimal_buf_size as usize).clamp(16 * 1024, 256 * 1024);
-        let mut chunk = vec![0u8; chunk_len];
-        let mut out = Vec::new();
-
-        loop {
-            let mut read = 0u32;
-            let hr = unsafe {
-                stream.Read(
-                    chunk.as_mut_ptr() as *mut _,
-                    chunk_len as u32,
-                    Some(&mut read),
-                )
-            };
-            if hr.is_err() {
-                return Err(CameraError::Backend(format!(
-                    "WPD stream read failed: {hr:?}"
-                )));
-            }
-            if read == 0 {
-                break;
-            }
-            let next_len = out.len() + read as usize;
-            if next_len as u64 > MAX_CAPTURE_BYTES {
-                return Err(CameraError::InvalidRadiometric(
-                    "capture file exceeds 64 MiB limit".into(),
-                ));
-            }
-            out.extend_from_slice(&chunk[..read as usize]);
-        }
-        Ok(out)
+        read_stream(&content, object_id)
     })();
+    // SAFETY: `device` is a live COM object.
+    let _ = unsafe { device.Close() };
+    res
+}
+
+/// Checks and downloads in one device session, because object IDs only hold within one.
+pub fn read_capture_checked(
+    device_id: &str,
+    item: &CameraCaptureItem,
+) -> Result<Vec<u8>, CameraError> {
+    let _com = ComGuard::init()?;
+    let device = open_device(device_id)?;
+    let res = (|| {
+        // SAFETY: `device` is open and COM is initialised for this thread.
+        let content = unsafe { device.Content() }.map_err(|e| map_werr("get WPD content", e))?;
+        // SAFETY: `content` is a live COM object.
+        let props =
+            unsafe { content.Properties() }.map_err(|e| map_werr("get WPD properties", e))?;
+        let meta = read_object_meta(&props, &build_capture_keys()?, &item.object_id)
+            .ok_or(CameraError::ListChanged)?;
+        check_unchanged(
+            item,
+            meta.name.as_deref(),
+            meta.size,
+            meta.modified_epoch_ms,
+        )?;
+        read_stream(&content, &item.object_id)
+    })();
+    // SAFETY: `device` is a live COM object.
     let _ = unsafe { device.Close() };
     res
 }
@@ -491,7 +505,9 @@ pub fn trigger_remote_capture(device_id: &str) -> Result<(), CameraError> {
         let params: IPortableDeviceValues =
             unsafe { CoCreateInstance(&PortableDeviceValues, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| map_werr("create PortableDeviceValues", e))?;
-        unsafe {
+        // SAFETY: the keys and GUID are statics, and `params` and `device` are live COM
+        // objects for the whole block.
+        let results = unsafe {
             params
                 .SetGuidValue(
                     &WPD_PROPERTY_COMMON_COMMAND_CATEGORY,
@@ -506,9 +522,12 @@ pub fn trigger_remote_capture(device_id: &str) -> Result<(), CameraError> {
                 .map_err(|e| map_werr("set command id", e))?;
             device
                 .SendCommand(0, &params)
-                .map_err(|e| map_werr("send InitiateCapture", e))?;
-        }
-        Ok(())
+                .map_err(|e| map_werr("send InitiateCapture", e))?
+        };
+        // `SendCommand` succeeding only means the driver answered; the outcome is in here.
+        // SAFETY: the key is a static PROPERTYKEY and `results` is a live COM object.
+        let hr = unsafe { results.GetErrorValue(&WPD_PROPERTY_COMMON_HRESULT) };
+        check_command_result(hr.ok().map(|hr| hr.0))
     })();
     let _ = unsafe { device.Close() };
     res

@@ -15,8 +15,10 @@ export function newZoneId(prefix: "zone" | "mask"): string {
   return `${prefix}-${Date.now().toString(36)}-${counter.toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 }
 
+/** The random part matters: an import matches boards by this ID. */
 export function newBoardId(): string {
-  return `board-${Date.now().toString(36)}`;
+  const random = crypto.getRandomValues(new Uint32Array(2));
+  return `board-${Date.now().toString(36)}-${Array.from(random, (n) => n.toString(36)).join("")}`;
 }
 
 export function blankProfile(): BoardProfile {

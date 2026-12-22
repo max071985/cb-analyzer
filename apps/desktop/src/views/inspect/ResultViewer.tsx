@@ -3,7 +3,8 @@ import { renderInspectionPreviewSnapshot } from "../../snapshot";
 import { IconButton, Segmented } from "../../ui";
 import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
-import type { BoardSide, BoardZone, InspectionPayload, ThermalAnomaly } from "../../types";
+import { pixelChecked } from "../../state/results";
+import type { BoardProfile, BoardSide, BoardZone, InspectionPayload, ThermalAnomaly } from "../../types";
 import { isNum, useFmt } from "./format";
 import { DIFFERENCE_GRADIENT, DIFFERENCE_LIMIT_C, IRONBOW_GRADIENT } from "./palette";
 import { strings } from "./strings";
@@ -30,6 +31,8 @@ export interface ResultViewerHandle {
 export interface ResultViewerProps {
   payload: InspectionPayload;
   zones: BoardZone[];
+  /** Settings the result was made with: says which pixels were compared. */
+  profile: BoardProfile;
   side: BoardSide;
   layer: Layer;
   onLayerChange: (l: Layer) => void;
@@ -44,7 +47,7 @@ export interface ResultViewerProps {
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
-export function ResultViewer({ payload, zones, side, layer, onLayerChange, selectedId, hoverId, onSelect, onHover, onSaveSnapshot, dim, ref }: ResultViewerProps) {
+export function ResultViewer({ payload, zones, profile, side, layer, onLayerChange, selectedId, hoverId, onSelect, onHover, onSaveSnapshot, dim, ref }: ResultViewerProps) {
   const s = useStrings(strings);
   const fmt = useFmt();
   const fmtRef = useRef(fmt);
@@ -236,14 +239,16 @@ export function ResultViewer({ payload, zones, side, layer, onLayerChange, selec
     if (!isNum(u)) {
       c.dataset.outside = "";
       delete c.dataset.cap;
-      set("cap", S.outside);
+      set("cap", `${S.outside} · ${S.notChecked}`);
     } else {
       delete c.dataset.outside;
       c.dataset.cap = String(u);
       set("cap", F.temp(u));
       set("ref", isNum(g) ? F.temp(g) : "—");
       set("diff", isNum(g) ? F.delta(u - g) : "—");
-      set("env", isNum(env) ? F.delta(env) : "—");
+      // 0.0 would read as "no difference" where nothing was compared
+      const checked = pixelChecked(px, py, tw, th, u, g, profile, side);
+      set("env", !checked ? S.notChecked : isNum(env) ? F.delta(env) : "—");
     }
     const zone = zonesRef.current.find((z) => nx >= z.rect.x && nx <= z.rect.x + z.rect.w && ny >= z.rect.y && ny <= z.rect.y + z.rect.h);
     set("zone", zone ? zone.name : "");
@@ -258,7 +263,7 @@ export function ResultViewer({ payload, zones, side, layer, onLayerChange, selec
     if (x + cw > sr.width - 8) x = p.x - sr.left - 18 - cw;
     if (y + ch > sr.height - 8) y = p.y - sr.top - 18 - ch;
     c.style.transform = `translate(${Math.max(4, x)}px, ${Math.max(4, y)}px)`;
-  }, [payload, tw, th]);
+  }, [payload, tw, th, profile, side]);
 
   const zonesRef = useRef<BoardZone[]>([]);
   zonesRef.current = useMemo(() => zones.filter((z) => z.side === side), [zones, side]);

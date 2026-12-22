@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "../../api";
 import { useI18n, type Locale } from "../../i18n";
-import { contrastHex } from "../../theme/color";
+import { contrastFixes } from "../../theme/contrast";
 import { builtinById } from "../../theme/builtin";
 import type { ThemeDef } from "../../theme/types";
 import type { UpdateCheckResult } from "../../types";
@@ -13,12 +13,11 @@ import { resolveColors } from "./resolve";
 import styles from "./SettingsDialog.module.css";
 import { strings } from "./strings";
 import { ThemeThumb } from "./ThemeThumb";
+import { isAheadOfRelease } from "./version";
 
 export interface SettingsDialogProps {
   onClose(): void;
 }
-
-const LOW_CONTRAST = 4.5;
 
 const LANGUAGES = [
   { value: "en" as const, label: "English" },
@@ -204,7 +203,7 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
               />
               {[...theme.builtin, ...theme.installed].map((def) => {
                 const isInstalled = theme.installed.includes(def);
-                const low = contrastHex(def.colors.text, def.colors.background) < LOW_CONTRAST;
+                const low = Object.keys(contrastFixes(def)).length > 0;
                 return (
                   <ThemeOption
                     key={def.id}
@@ -276,7 +275,9 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
 
             {updateResult && updateResult.status === "up_to_date" && (
               <p className={styles.updateStatus} role="status">
-                {s.upToDate(updateResult.latest_version ?? updateResult.current_version)}
+                {isAheadOfRelease(updateResult.current_version, updateResult.latest_version)
+                  ? s.aheadOfRelease(updateResult.current_version, updateResult.latest_version!)
+                  : s.upToDate(updateResult.current_version)}
               </p>
             )}
 

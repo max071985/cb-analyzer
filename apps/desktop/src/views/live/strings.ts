@@ -6,10 +6,10 @@ export const strings = defineStrings({
     locked: "Locked. Press the shutter.",
     closer: "Move closer",
     farther: "Move back",
-    left: "Shift left",
-    right: "Shift right",
-    up: "Shift up",
-    down: "Shift down",
+    left: "Shift camera left",
+    right: "Shift camera right",
+    up: "Shift camera up",
+    down: "Shift camera down",
     rotate: (deg: string) => `Rotate ${deg}°`,
     fit: "Fit the board in the frame",
     steady: "Hold steady",
@@ -161,15 +161,43 @@ export const strings = defineStrings({
     usbNoCaptures: "The camera is connected but has no .jpg captures yet. Press the shutter on the camera to take one.",
     usbAutoOff: "Auto-import is off: after pressing the shutter, click Import latest.",
     usbSeparate: "The live video and the camera's storage are separate USB connections: one can work while the other does not.",
+
+    // Files on the camera
+    latestFile: (file: string) => `Newest: ${file}`,
+    selectedFile: (file: string) => `Selected: ${file}`,
+    selectedMissing: (name: string) => `${name} is no longer on the camera.`,
+    pickedGone: (name: string) => `${name} is no longer on the camera, so nothing was imported. Pick another file.`,
+    pickedUnlisted: (name: string) =>
+      `${name} is not among the files that could be read from the camera, so nothing was imported.`,
+    listChanged: "The files on the camera changed. The list was refreshed: check it and import again.",
+    listFailed: (why: string) => `Could not read the files on the camera. ${why}`,
+    listTruncated: "The camera holds more files than could be listed, so older files may be missing here.",
+    retry: "Try again",
+    watchFailed: (why: string) => `Auto-import is not running. ${why}`,
+
+    // A chosen video camera that is not there
+    missingTitle: "The chosen camera is not connected",
+    missingHelp: (label: string) => `${label} is missing. Connect it and press Start camera, or pick another camera in the list.`,
+    missingUnnamed: "The camera chosen earlier",
+    missingOption: (label: string) => `${label} (not connected)`,
+    useDefaultCamera: "Use the default camera",
+
+    // Small clipped areas
+    chkSpotHigh: "A small area of the picture is pure white: it may be hotter than the scale. If that is a part of the board, raise the locked maximum on the camera and enter the same value here.",
+    chkSpotLow: "A small area of the picture is pure black: it may be colder than the scale. If that is a part of the board, lower the locked minimum on the camera and enter the same value here.",
+    uvcSpotHigh: (max: number) =>
+      `A small area of the capture read at or above ${max} °C: it may be hotter than that. If it is a part of the board, raise the scale maximum on the camera and here, then capture again.`,
+    uvcSpotLow: (min: number) =>
+      `A small area of the capture read at or below ${min} °C: it may be colder than that. If it is a part of the board, lower the scale minimum on the camera and here, then capture again.`,
   },
   ru: {
     locked: "Совмещено. Нажмите спуск.",
     closer: "Приблизьтесь",
     farther: "Отдалитесь",
-    left: "Сдвиньте влево",
-    right: "Сдвиньте вправо",
-    up: "Сдвиньте вверх",
-    down: "Сдвиньте вниз",
+    left: "Сдвиньте камеру влево",
+    right: "Сдвиньте камеру вправо",
+    up: "Сдвиньте камеру вверх",
+    down: "Сдвиньте камеру вниз",
     rotate: (deg: string) => `Поверните на ${deg}°`,
     fit: "Поместите плату в кадр",
     steady: "Держите ровно",
@@ -313,5 +341,30 @@ export const strings = defineStrings({
     usbNoCaptures: "Камера подключена, но снимков .jpg на ней пока нет. Нажмите спуск на камере, чтобы сделать снимок.",
     usbAutoOff: "Автоимпорт выключен: после нажатия спуска нажмите «Импорт последнего».",
     usbSeparate: "Живое видео и память камеры — разные USB-подключения: одно может работать, когда другое нет.",
+
+    latestFile: (file: string) => `Последний: ${file}`,
+    selectedFile: (file: string) => `Выбран: ${file}`,
+    selectedMissing: (name: string) => `Файла ${name} на камере больше нет.`,
+    pickedGone: (name: string) => `Файла ${name} на камере больше нет, поэтому ничего не импортировано. Выберите другой файл.`,
+    pickedUnlisted: (name: string) =>
+      `Файла ${name} нет среди тех, что удалось прочитать с камеры, поэтому ничего не импортировано.`,
+    listChanged: "Файлы на камере изменились. Список обновлён: проверьте его и импортируйте снова.",
+    listFailed: (why: string) => `Не удалось прочитать файлы на камере. ${why}`,
+    listTruncated: "На камере больше файлов, чем удалось прочитать, поэтому старых файлов здесь может не быть.",
+    retry: "Повторить",
+    watchFailed: (why: string) => `Автоимпорт не работает. ${why}`,
+
+    missingTitle: "Выбранная камера не подключена",
+    missingHelp: (label: string) => `Нет камеры: ${label}. Подключите её и нажмите «Запустить камеру» или выберите другую в списке.`,
+    missingUnnamed: "Выбранная ранее камера",
+    missingOption: (label: string) => `${label} (не подключена)`,
+    useDefaultCamera: "Взять камеру по умолчанию",
+
+    chkSpotHigh: "Небольшой участок изображения чисто белый: он может быть горячее шкалы. Если это деталь платы, поднимите максимум зафиксированной шкалы на камере и введите то же значение здесь.",
+    chkSpotLow: "Небольшой участок изображения чисто чёрный: он может быть холоднее шкалы. Если это деталь платы, опустите минимум зафиксированной шкалы на камере и введите то же значение здесь.",
+    uvcSpotHigh: (max: number) =>
+      `Небольшой участок снимка на уровне ${max} °C или выше: на деле он может быть горячее. Если это деталь платы, поднимите максимум шкалы на камере и здесь и снимите заново.`,
+    uvcSpotLow: (min: number) =>
+      `Небольшой участок снимка на уровне ${min} °C или ниже: на деле он может быть холоднее. Если это деталь платы, опустите минимум шкалы на камере и здесь и снимите заново.`,
   },
 });

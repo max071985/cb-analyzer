@@ -6,6 +6,7 @@ import type {
   BoardProfile,
   BoardSide,
   BundlePreview,
+  CameraCaptureItem,
   CameraCaptureList,
   CameraDeviceInfo,
   GoldenPreviewPayload,
@@ -119,13 +120,18 @@ export const api = {
     deviceId: string,
     objectId: string,
     fileName: string,
-    saveToPath?: string
+    saveToPath?: string,
+    /** The listed file, so another one under the same object ID is refused. */
+    listed?: Pick<CameraCaptureItem, "folder_path" | "size_bytes" | "modified_epoch_ms">
   ) =>
     invoke<ImportedCameraCapture>("import_flir_camera_capture", {
       deviceId,
       objectId,
       fileName,
       saveToPath: saveToPath ?? null,
+      folderPath: listed?.folder_path ?? null,
+      sizeBytes: listed?.size_bytes ?? null,
+      modifiedEpochMs: listed?.modified_epoch_ms ?? null,
     }),
   triggerFlirCameraCapture: (deviceId: string) =>
     invoke<void>("trigger_flir_camera_capture", { deviceId }),

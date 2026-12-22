@@ -184,11 +184,41 @@ fn truncate_notes(raw: &str) -> Option<String> {
     }
 }
 
+/// The download for this kind of installation. A portable copy on Windows gets the portable
+/// archive or nothing (the release page is still offered): running an installer would not
+/// update it.
+pub fn pick_asset_for(
+    assets: &[GitHubAsset],
+    target_os: &str,
+    portable: bool,
+) -> Option<(String, String)> {
+    if !portable || target_os != "windows" {
+        return pick_best_asset(assets, target_os);
+    }
+    assets
+        .iter()
+        .find(|a| {
+            a.name.to_ascii_lowercase().ends_with("portable.zip")
+                && is_allowed_release_url(&a.browser_download_url)
+        })
+        .map(|a| (a.name.clone(), a.browser_download_url.clone()))
+}
+
 /// Parses a GitHub Releases `/latest` JSON payload and compares it against `current_version`.
 pub fn parse_github_release(
     body: &[u8],
     current_version: &str,
     target_os: &str,
+) -> Result<UpdateCheckResult, String> {
+    parse_github_release_for(body, current_version, target_os, false)
+}
+
+/// Like [`parse_github_release`], for an installed or a portable copy.
+pub fn parse_github_release_for(
+    body: &[u8],
+    current_version: &str,
+    target_os: &str,
+    portable: bool,
 ) -> Result<UpdateCheckResult, String> {
     let rel: GitHubRelease =
         serde_json::from_slice(body).map_err(|e| format!("Invalid GitHub release data: {e}"))?;
@@ -212,7 +242,8 @@ pub fn parse_github_release(
     let latest_ver = parse_version(&rel.tag_name)
         .ok_or_else(|| format!("Unrecognized release tag: {}", rel.tag_name))?;
 
-    let status = if latest_ver > current_ver {
+    // Build metadata alone does not make a release newer.
+    let status = if latest_ver.cmp_precedence(&current_ver).is_gt() {
         UpdateStatus::UpdateAvailable
     } else {
         UpdateStatus::UpToDate
@@ -224,7 +255,7 @@ pub fn parse_github_release(
         RELEASES_PAGE_URL.to_string()
     };
 
-    let (asset_name, download_url) = match pick_best_asset(&rel.assets, target_os) {
+    let (asset_name, download_url) = match pick_asset_for(&rel.assets, target_os, portable) {
         Some((name, url)) => (Some(name), Some(url)),
         None => (None, None),
     };
@@ -249,6 +280,15 @@ pub fn parse_github_release(
 
 /// Queries GitHub Releases `/latest` with strict timeouts and bounded response size.
 pub async fn check_latest_release(current_version: &str) -> Result<UpdateCheckResult, String> {
+    check_latest_release_for(current_version, false).await
+}
+
+/// Like [`check_latest_release`], offering the download that suits a portable copy if
+/// `portable` is set.
+pub async fn check_latest_release_for(
+    current_version: &str,
+    portable: bool,
+) -> Result<UpdateCheckResult, String> {
     let timeout = Duration::from_secs(REQUEST_TIMEOUT_SECS);
     let client = reqwest::Client::builder()
         .timeout(timeout)
@@ -298,7 +338,7 @@ pub async fn check_latest_release(current_version: &str) -> Result<UpdateCheckRe
         buf.extend_from_slice(&chunk);
     }
 
-    parse_github_release(&buf, current_version, std::env::consts::OS)
+    parse_github_release_for(&buf, current_version, std::env::consts::OS, portable)
 }
 
 /// Opens a validated release or installer URL in the user's default browser.
@@ -459,5 +499,68 @@ mod tests {
         let notes = res.notes.unwrap();
         assert_eq!(notes.chars().count(), MAX_NOTES_CHARS + 1);
         assert!(notes.ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod install_kind_tests {
+    use super::*;
+
+    const BASE: &str = "https://github.com/max071985/cb-analyzer/releases/download/v0.3.1/";
+
+    fn release(tag: &str, names: &[&str]) -> Vec<u8> {
+        let assets: Vec<_> = names
+            .iter()
+            .map(|n| serde_json::json!({ "name": n, "browser_download_url": format!("{BASE}{n}") }))
+            .collect();
+        serde_json::json!({
+            "tag_name": tag,
+            "html_url": "https://github.com/max071985/cb-analyzer/releases/tag/v0.3.1",
+            "assets": assets,
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    const ALL: [&str; 3] = [
+        "CB.Analyzer_0.3.1_x64-setup.exe",
+        "CB.Analyzer_0.3.1_x64_en-US.msi",
+        "CB-Analyzer_0.3.1_x64-portable.zip",
+    ];
+
+    #[test]
+    fn build_metadata_alone_is_not_an_update() {
+        let res = parse_github_release(&release("v0.3.1+2", &ALL), "0.3.1", "windows").unwrap();
+        assert_eq!(res.status, UpdateStatus::UpToDate);
+        let res = parse_github_release(&release("v0.3.1+2", &ALL), "0.3.1+1", "windows").unwrap();
+        assert_eq!(res.status, UpdateStatus::UpToDate);
+        let res = parse_github_release(&release("v0.3.2+1", &ALL), "0.3.1+9", "windows").unwrap();
+        assert_eq!(res.status, UpdateStatus::UpdateAvailable);
+    }
+
+    #[test]
+    fn portable_copy_is_offered_the_portable_archive() {
+        let res = parse_github_release_for(&release("v0.3.1", &ALL), "0.3.0", "windows", true).unwrap();
+        assert_eq!(res.asset_name.as_deref(), Some("CB-Analyzer_0.3.1_x64-portable.zip"));
+        assert_eq!(
+            res.download_url,
+            Some(format!("{BASE}CB-Analyzer_0.3.1_x64-portable.zip"))
+        );
+    }
+
+    #[test]
+    fn portable_copy_is_never_offered_an_installer() {
+        let body = release("v0.3.1", &["CB.Analyzer_0.3.1_x64-setup.exe", "sources.zip"]);
+        let res = parse_github_release_for(&body, "0.3.0", "windows", true).unwrap();
+        assert_eq!(res.status, UpdateStatus::UpdateAvailable);
+        assert_eq!(res.asset_name, None);
+        assert_eq!(res.download_url, None);
+        assert!(res.release_url.is_some());
+    }
+
+    #[test]
+    fn installed_copy_still_gets_the_setup_program() {
+        let res = parse_github_release_for(&release("v0.3.1", &ALL), "0.3.0", "windows", false).unwrap();
+        assert_eq!(res.asset_name.as_deref(), Some("CB.Analyzer_0.3.1_x64-setup.exe"));
     }
 }
