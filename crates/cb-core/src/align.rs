@@ -706,18 +706,20 @@ fn evaluate_quality(
         let pct = ((scale - 1.0) * 100.0).round();
         guidance.push(format!("Move closer (~{pct:.0}%) to lock parallax"));
     }
+    // dx > 0: the capture's centre lands right of the reference's, so the camera is aimed too far
+    // right. Moving the board instead has to go the opposite way.
     if shift_px > max_shift {
         if dx.abs() > dy.abs() {
             guidance.push(if dx > 0.0 {
-                "Shift board/camera left".into()
+                "Shift camera left (or board right)".into()
             } else {
-                "Shift board/camera right".into()
+                "Shift camera right (or board left)".into()
             });
         } else {
             guidance.push(if dy > 0.0 {
-                "Shift board/camera up".into()
+                "Shift camera up (or board down)".into()
             } else {
-                "Shift board/camera down".into()
+                "Shift camera down (or board up)".into()
             });
         }
     }
