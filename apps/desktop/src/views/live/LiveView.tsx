@@ -7,6 +7,7 @@ import type { AlignmentMode, BoardSide, LiveAlignmentScore, ProfileRecord } from
 import { Button, Field, Icon, NumberInput, Segmented, Select, Slider, Spinner, Switch, useToast } from "../../ui";
 import { cx } from "../../ui/cx";
 import { useStrings } from "../../useStrings";
+import { roiOf } from "../boards/draft";
 import styles from "./LiveView.module.css";
 import { classifyStreamError, readCameraChoice, writeCameraChoice, type ErrKind } from "./cameraChoice";
 import { formatTaken } from "./cameraFiles";
@@ -356,7 +357,7 @@ function Aim({ record, side, mode, onModeChange, onImportCapture, onExit }: Live
   const q = score?.quality ?? null;
   const locked = !!q?.passed && live;
   const quad = live ? score?.board_quad_norm ?? null : null;
-  const roi = record.profile.board_roi;
+  const roi = roiOf(record.profile, side);
 
   // What the one big instruction says
   let title: string;

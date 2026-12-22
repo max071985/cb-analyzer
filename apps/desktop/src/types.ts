@@ -39,7 +39,9 @@ export interface BoardProfile {
   current_limit_a: number | null;
   emissivity_override: number | null;
   parallax_offset: [number, number];
+  /** The front's board area, and the back's while `board_roi_back` is unset. */
   board_roi: RectNorm;
+  board_roi_back?: RectNorm | null;
   exclusion_zones: BoardZone[];
   functional_zones: BoardZone[];
   thresholds: AnomalyThresholds;
@@ -214,6 +216,16 @@ export interface LiveAlignmentScore {
 }
 
 export type UpdateStatus = "up_to_date" | "update_available" | "no_releases";
+
+/** A published version up to the running one. */
+export interface ReleaseEntry {
+  version: string;
+  current: boolean;
+  release_url: string;
+  download_url: string | null;
+  asset_name: string | null;
+  published_at: string | null;
+}
 
 export interface UpdateCheckResult {
   status: UpdateStatus;

@@ -5,7 +5,7 @@
 > *Russian version:* [Руководство пользователя (Markdown)](user-manual.ru.md) · [Interactive HTML](user-manual.ru.html)
 
 > [!NOTE]
-> **New in the next version:** a result now says when the board was not checked or the match is weak ([section 5](#step-2-read-the-verdict--hot-faults)), results made with old board settings are marked out of date, captures that fail in a batch stay listed with **Retry**, and importing a board you already have asks first ([section 4.1](#41-choosing-importing--exporting-boards)).
+> **New in the next version:** a result now says when the board was not checked or the match is weak ([section 5](#step-2-read-the-verdict--hot-faults)), results made with old board settings are marked out of date, captures that fail in a batch stay listed with **Retry**, and importing a board you already have asks first ([section 4.1](#41-choosing-importing--exporting-boards)). The front and the back can each have their own **Board area**. The app tells you at start when a newer version is out, and **Settings** can take you back to an older one.
 
 > [!NOTE]
 > **New in 0.3.0:** a **Home** button at the top left returns to the capture screen from anywhere ([section 3](#3-workspace-overview--quick-start)), and a **poor-match warning** stops a capture of the wrong side or the wrong board from being compared silently ([section 8.3](#poor-match-warning)).
@@ -34,7 +34,7 @@ The redesigned interface is built around one bench rule: **the only strong colou
 - **Single-screen workspace:** The board image fills the stage; the top bar and right-hand findings panel stay neutral and quiet so hot (red/orange) and cold (blue) anomalies stand out immediately.
 - **One primary action at a time:** Controls appear only when relevant to the current state.
 - **Plain bench terminology:** *Board* (profile), *Reference* (known-good capture), *Capture* (board under test), *Stand* / *Handheld* (shooting mode).
-- **100% offline & local:** All board profiles, reference captures, inspection history, and custom themes live locally on your PC. No internet connection or paid camera SDK is required.
+- **100% offline & local:** All board profiles, reference captures, inspection history, and custom themes live locally on your PC. No internet connection or paid camera SDK is required. If there is a connection, the app only asks GitHub for the latest version, and you can switch that off in **Settings**.
 - **Bilingual EN / RU:** Switch between English and Russian at any time in **Settings**; keyboard shortcuts work regardless of whether your keyboard is currently in English or Russian layout.
 
 ---
@@ -160,7 +160,7 @@ The **Board Editor** lets you configure everything about a PCB model:
    - While the editor is open, captures from the watched folder or the camera's auto-import go to the side showing. A side without a reference takes the capture. A side that has one asks **Replace the front reference with ‹file›?** with **Keep** and **Replace**; only the latest capture is offered. A capture you choose or take yourself in the editor replaces the reference without asking.
 3. **Drawing Tools (above the clean RGB image):**
    - **Select:** Click any shape to select it. Drag to move, drag a corner handle to resize, use arrow keys (`Shift+Arrow` for larger steps) to nudge, or press `Delete` to remove a component/ignore zone.
-   - **Board area (green):** Drag around the PCB interior. Only pixels inside this region are inspected on **both sides**—use it to exclude the ESD mat, cables, or shiny frame edges.
+   - **Board area (green):** Drag around the PCB interior. Only pixels inside this region are inspected—use it to exclude the ESD mat, cables, or shiny frame edges. **Each side can have its own area:** the back starts with the front's (*same as the front*) until you draw one there, and **Use the front's area** undoes that. Once the back has a reference, changing the front's area leaves the back's alone. Captures are lined up with the reference first, so the area follows a board that was framed differently.
    - **Component (amber):** Drag around a key IC, regulator, or subsystem and rename it in the right-hand list (e.g., `U1 Power IC`). Any anomaly overlapping this box is labelled with its name.
    - **Ignore (dashed red):** Drag over shiny metal shields, bare connectors, or components that are normally hot/reflective on that side. Findings inside an ignored area are skipped.
 4. **Detection (expandable section on the right):**
@@ -549,7 +549,11 @@ Click the **Settings** gear icon (or press `Ctrl+,`) to configure appearance and
   - **Bench** (light), **Graphite** (dark), **Solder mask** (dark PCB green with gold accent), **Violet** (dark purple with gold accent), and **High contrast** (pure black/white with yellow focus).
 - **Installing `.cbtheme` files:** Click **Install theme…** or drop any `.cbtheme` file anywhere in the window. Example themes (`kapton.cbtheme`, `blueprint.cbtheme`, `silkscreen.cbtheme`) are included in the repository's `themes/` folder. Click the trash icon on an installed theme card to remove it.
 - **Making your own theme:** Pick a theme close to what you want, click **Save a copy…**, edit the hex colors (`#rrggbb`) in the exported JSON file, keep the filename matching `"id"`, and install it. Settings marks a theme **Low contrast** when any colour that carries information (main and secondary text, hot, cold, good, caution, or the accent button's label) falls below `4.5:1`. The app adjusts those colours on screen so they can be read; the theme file is not changed.
-- **Updates:** Shows the installed version. **Check for updates** looks up the latest release on GitHub (the only time the app goes online, and only when you click it); when a newer version exists, **Download** opens its release page. A build newer than the latest release is reported as such.
+- **Updates:** Shows the installed version. At start the app asks GitHub for the latest version, and **Version ‹X› is available** appears in the top bar if there is a newer one. Click it to see the update here, or **×** to hear nothing more about that version. Without internet nothing is shown. Turn off **Check when the app starts** and the app goes online only when you click **Check for updates** or open the list of older versions. **Download** opens the download in your browser. A build newer than the latest release is reported as such.
+- **Going back:** If an update gets in your way, click **Go back to an older version…** and download the one you want. Your boards, references and history stay.
+  - **Installed copy:** Close CB Analyzer and run the installer. If it offers to uninstall the current version first, leave **Delete the application data** unticked, or your boards are erased.
+  - **Portable copy:** Close CB Analyzer and unzip the download over its folder. Keep the `data` folder: it holds your boards.
+  - Versions up to 0.3.1 use one board area for both sides. Saving a board there removes the back's own area.
 - **Help:** **Open user manual** opens this manual in your browser, in the language you have selected.
 - **Measurement integrity:** Themes style the window chrome only. Thermal and difference images always use fixed scientific palettes (`Ironbow` and diverging blue/red) so colors remain consistent across benches.
 

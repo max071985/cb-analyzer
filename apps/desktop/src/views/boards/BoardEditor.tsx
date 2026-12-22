@@ -13,7 +13,7 @@ import { captureGuide } from "../inspect/guide";
 import { CalibratedCaptureDialog } from "../live/CalibratedCaptureDialog";
 import { CameraSnapshotDialog } from "../live/CameraSnapshotDialog";
 import styles from "./BoardEditor.module.css";
-import { blankProfile, keyOf, newZoneId, refFilesOf, setRect, snapshot, toSave, type RefFiles, type Tool, type ZoneKey } from "./draft";
+import { blankProfile, keyOf, newZoneId, refFilesOf, roiOf, setRect, setRoi, snapshot, toSave, type RefFiles, type Tool, type ZoneKey } from "./draft";
 import { ReferenceInbox, type Arrival, type Offers } from "./inbox";
 import { LimitInput } from "./LimitInput";
 import { absoluteBase, absoluteDecides, hasAdvancedChanges, LIMITS, setMainLimit, type End } from "./limits";
@@ -172,9 +172,11 @@ export function BoardEditor({
     setSelected((cur) => (cur === key ? null : cur));
   };
 
+  const changeRoi = (rect: RectNorm) => setDraft((d) => setRoi(d, side, rect, !!refFiles.back));
+
   const create = (kind: "roi" | "zone" | "mask", rect: RectNorm) => {
     if (kind === "roi") {
-      setDraft((d) => ({ ...d, board_roi: rect }));
+      changeRoi(rect);
       setSelected("roi");
       return;
     }
@@ -194,10 +196,11 @@ export function BoardEditor({
     setSelected(keyOf(kind, id));
   };
 
+  const backHasOwnArea = !!toSave(draft).board_roi_back;
   const components = draft.functional_zones.filter((z) => z.side === side);
   const ignored = draft.exclusion_zones.filter((z) => z.side === side);
   const shapes: StageShape[] = [
-    { key: "roi", kind: "roi", label: s.boardArea, rect: draft.board_roi },
+    { key: "roi", kind: "roi", label: s.boardArea, rect: roiOf(draft, side) },
     ...components.map((z): StageShape => ({ key: keyOf("zone", z.id), kind: "zone", label: z.name, rect: z.rect })),
     ...ignored.map((z): StageShape => ({ key: keyOf("mask", z.id), kind: "mask", label: s.ignorePrefix + z.name, rect: z.rect })),
   ];
@@ -452,7 +455,7 @@ export function BoardEditor({
                   shapes={shapes}
                   selected={selected}
                   onSelect={setSelected}
-                  onRect={(key, rect) => setDraft((d) => setRect(d, key, rect))}
+                  onRect={(key, rect) => (key === "roi" ? changeRoi(rect) : setDraft((d) => setRect(d, key, rect)))}
                   onCreate={create}
                   onRemove={remove}
                 />
@@ -601,7 +604,7 @@ export function BoardEditor({
               <div className={styles.zones}>
                 <ZoneRow
                   label={s.boardArea}
-                  note={s.bothSides}
+                  note={backHasOwnArea ? s.thisSide : side === "front" ? s.bothSides : s.sameAsFront}
                   kind="roi"
                   selected={selected === "roi"}
                   onSelect={() => {
@@ -609,6 +612,11 @@ export function BoardEditor({
                     stage.current?.focus();
                   }}
                 />
+                {side === "back" && backHasOwnArea && (
+                  <Button size="sm" variant="ghost" className={styles.useFront} onClick={() => setDraft((d) => ({ ...d, board_roi_back: null }))}>
+                    {s.useFrontArea}
+                  </Button>
+                )}
                 {components.length > 0 && <p className={styles.sub}>{s.components}</p>}
                 {components.map((z, i) => (
                   <NamedRow key={z.id} index={i + 1} z={z} kind="zone" selected={selected} onSelect={setSelected} onRename={rename} onRemove={remove} fallback={s.defComponent} />

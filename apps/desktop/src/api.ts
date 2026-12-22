@@ -16,6 +16,7 @@ import type {
   InspectionRecord,
   LiveAlignmentScore,
   ProfileRecord,
+  ReleaseEntry,
   ThroughBoardMatch,
   UpdateCheckResult,
   WatchFolderSummary,
@@ -109,6 +110,7 @@ export const api = {
   openManual: (locale: string) => invoke<string>("open_manual", { locale }),
   appVersion: () => invoke<string>("app_version"),
   checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
+  listReleases: () => invoke<ReleaseEntry[]>("list_releases"),
   openReleaseUrl: (url: string) => invoke<void>("open_release_url", { url }),
   saveSnapshotB64: (dataUrlB64: string, outPath: string) =>
     invoke<string>("save_snapshot_b64", { dataUrlB64, outPath }),

@@ -67,7 +67,7 @@
         </div>
         <div class="callout note">
           <div class="callout-title">New in the next version</div>
-          <p>A result now says when the board was not checked or the match is weak (<a href="#tutorial">section 5</a>), results made with old board settings are marked out of date, captures that fail in a batch stay listed with <strong>Retry</strong>, and importing a board you already have asks first (<a href="#boards">section 4.1</a>).</p>
+          <p>A result now says when the board was not checked or the match is weak (<a href="#tutorial">section 5</a>), results made with old board settings are marked out of date, captures that fail in a batch stay listed with <strong>Retry</strong>, and importing a board you already have asks first (<a href="#boards">section 4.1</a>). The front and the back can each have their own <strong>Board area</strong>. The app tells you at start when a newer version is out, and <strong>Settings</strong> can take you back to an older one.</p>
         </div>
         <div class="callout note">
           <div class="callout-title">New in 0.3.0</div>
@@ -82,7 +82,7 @@
           <li><strong>Single-screen workspace:</strong> The board image fills the stage while the top bar and findings panel stay neutral and quiet, so hot (red/orange) and cold (blue) anomalies stand out immediately.</li>
           <li><strong>One primary action at a time:</strong> Controls appear only when relevant to the current step.</li>
           <li><strong>Plain bench words:</strong> <em>Board</em> (profile), <em>Reference</em> (known-good capture), <em>Capture</em> (board under test), <em>Stand</em> / <em>Handheld</em> (shooting mode).</li>
-          <li><strong>100% offline &amp; local:</strong> All board profiles, reference captures, inspection history, and themes live locally on your PC.</li>
+          <li><strong>100% offline &amp; local:</strong> All board profiles, reference captures, inspection history, and themes live locally on your PC. If there is an internet connection, the app only asks GitHub for the latest version, and you can switch that off in <strong>Settings</strong>.</li>
           <li><strong>Bilingual EN / RU:</strong> Switch between English and Russian in <strong>Settings</strong>; keyboard shortcuts work regardless of active keyboard layout.</li>
         </ul>
       </section>
@@ -231,7 +231,7 @@
         <ul>
           <li><strong>Reference:</strong> Pick a FLIR R-JPEG with <strong>Choose capture</strong>, import one with <strong>Camera</strong>, or capture it with <strong>Calibrated video</strong> (<a href="#method-video">section 8.6</a>).</li>
           <li><strong>Select:</strong> Click to select; drag to move; drag corners to resize; nudge with arrow keys (<kbd>Shift</kbd>+arrow for larger steps); <kbd>Delete</kbd> removes component/ignore zones.</li>
-          <li><strong>Board area (green):</strong> Inspected region on <strong>both sides</strong> (excludes desk, cables, and frame rails).</li>
+          <li><strong>Board area (green):</strong> Inspected region (excludes desk, cables, and frame rails). <strong>Each side can have its own:</strong> the back starts with the front's (<em>same as the front</em>) until you draw one there, and <strong>Use the front's area</strong> undoes that. Once the back has a reference, changing the front's area leaves the back's alone. Captures are lined up with the reference first, so the area follows a board that was framed differently.</li>
           <li><strong>Component (amber):</strong> Named functional area; overlapping anomalies report its name.</li>
           <li><strong>Ignore (dashed red):</strong> Per-side mask skipping shiny metal shields or normally hot/reflective parts.</li>
           <li><strong>Detection:</strong> Default shooting mode, <strong>Warm-up</strong> soak time, <strong>Hot threshold</strong> (default <span class="temp">4.5 °C</span>, up to <span class="temp">200</span>) and <strong>Cold threshold</strong> (negative, default <span class="temp">−4.5 °C</span>; typing it without the minus means the same). Raising a threshold beyond the matching direct limit moves that limit with it, and lowering it puts the limit back. A note under the field says so, and also when the direct limit is the tighter one and therefore decides.</li>
@@ -650,7 +650,14 @@
           <figcaption>Figure 18 — Settings dialog with built-in themes, the example themes installed, Save a copy, the EN/RU language switcher, the update check and the user manual.</figcaption>
         </figure>
         <ul>
-          <li><strong>Updates:</strong> shows the installed version. <strong>Check for updates</strong> looks up the latest release on GitHub (the only time the app goes online, and only when you click it); when a newer version exists, <strong>Download</strong> opens its release page. A build newer than the latest release is reported as such.</li>
+          <li><strong>Updates:</strong> shows the installed version. At start the app asks GitHub for the latest version, and <strong>Version ‹X› is available</strong> appears in the top bar if there is a newer one. Click it to see the update here, or <strong>×</strong> to hear nothing more about that version. Without internet nothing is shown. Turn off <strong>Check when the app starts</strong> and the app goes online only when you click <strong>Check for updates</strong> or open the list of older versions. <strong>Download</strong> opens the download in your browser. A build newer than the latest release is reported as such.</li>
+          <li><strong>Going back:</strong> if an update gets in your way, click <strong>Go back to an older version…</strong> and download the one you want. Your boards, references and history stay.
+            <ul>
+              <li><strong>Installed copy:</strong> close CB Analyzer and run the installer. If it offers to uninstall the current version first, leave <strong>Delete the application data</strong> unticked, or your boards are erased.</li>
+              <li><strong>Portable copy:</strong> close CB Analyzer and unzip the download over its folder. Keep the <code>data</code> folder: it holds your boards.</li>
+              <li>Versions up to 0.3.1 use one board area for both sides. Saving a board there removes the back's own area.</li>
+            </ul>
+          </li>
           <li><strong>Help:</strong> <strong>Open user manual</strong> opens this manual in your browser, in the language you have selected.</li>
           <li><strong>Low contrast:</strong> a theme is marked when any colour that carries information (main and secondary text, hot, cold, good, caution, or the accent button's label) falls below <code>4.5:1</code>. The app adjusts those colours on screen so they can be read; the theme file is not changed.</li>
         </ul>

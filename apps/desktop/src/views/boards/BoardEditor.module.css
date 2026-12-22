@@ -94,6 +94,7 @@
   text-align: left;
 }
 .rowLabel:focus-visible { outline-offset: 0; }
+.useFront { align-self: flex-start; }
 .rowNote { color: var(--muted); font-size: var(--fs-sm); }
 
 .rename {

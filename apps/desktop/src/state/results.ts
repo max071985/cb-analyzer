@@ -1,5 +1,5 @@
 /** Decisions about results, kept free of React and the backend so they can be tested. */
-import { blankProfile } from "../views/boards/draft";
+import { blankProfile, roiOf } from "../views/boards/draft";
 import type { AnalysisReport, BoardProfile, BoardSide, BoardZone, InspectionPayload, RectNorm, Verdict } from "../types";
 
 /** The part of a board's settings that changes what an analysis would say. */
@@ -9,7 +9,8 @@ function analysisKey(p: BoardProfile): string {
   const t = p.thresholds;
   return JSON.stringify([
     [t.hot_abs_delta_c, t.hot_rel_delta_c, t.cold_abs_delta_c, t.cold_rel_delta_c, t.max_temp_alarm_c, t.spatial_tolerance_px, t.min_blob_pixels],
-    rect(p.board_roi),
+    rect(roiOf(p, "front")),
+    rect(roiOf(p, "back")),
     sorted(p.exclusion_zones.map((z: BoardZone) => [z.side, rect(z.rect)])),
     // component names appear in the findings and the report
     sorted(p.functional_zones.map((z) => [z.side, rect(z.rect), z.name, z.component_class])),
@@ -56,7 +57,7 @@ export function pixelChecked(
   const nx = (px + 0.5) / width;
   const ny = (py + 0.5) / height;
   const inside = (r: RectNorm) => nx >= r.x && nx <= r.x + r.w && ny >= r.y && ny <= r.y + r.h;
-  return inside(profile.board_roi) && !profile.exclusion_zones.some((z) => z.side === side && inside(z.rect));
+  return inside(roiOf(profile, side)) && !profile.exclusion_zones.some((z) => z.side === side && inside(z.rect));
 }
 
 export type HiddenSetting =

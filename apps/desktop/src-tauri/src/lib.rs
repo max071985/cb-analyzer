@@ -1428,11 +1428,21 @@ fn app_version(app: AppHandle) -> String {
 #[tauri::command]
 async fn check_for_updates(app: AppHandle) -> Result<updater::UpdateCheckResult, String> {
     let ver = app.package_info().version.to_string();
-    let portable = std::env::current_exe()
+    updater::check_latest_release_for(&ver, runs_portable()).await
+}
+
+/// Published versions up to this one, so a bad update can be undone.
+#[tauri::command]
+async fn list_releases(app: AppHandle) -> Result<Vec<updater::ReleaseEntry>, String> {
+    let ver = app.package_info().version.to_string();
+    updater::list_releases(&ver, runs_portable()).await
+}
+
+fn runs_portable() -> bool {
+    std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(is_portable))
-        .unwrap_or(false);
-    updater::check_latest_release_for(&ver, portable).await
+        .unwrap_or(false)
 }
 
 #[tauri::command]
@@ -1730,6 +1740,7 @@ pub fn run() {
             open_manual,
             app_version,
             check_for_updates,
+            list_releases,
             open_release_url,
             save_snapshot_b64,
         ])
