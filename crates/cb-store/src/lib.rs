@@ -8,9 +8,9 @@ use cb_core::flir::{MAX_CAPTURE_BYTES, decode_flir_rjpeg_bytes, read_capture_fil
 use cb_core::{
     AlignmentMode, AnalysisReport, BoardProfile, BoardSide, CoreError, ThermalFrame,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -152,62 +152,45 @@ impl Store {
         Ok(self.blobs_dir.join(blob_name))
     }
 
+    /// Boards that can be read, newest first. Rows that cannot be decoded are left in place
+    /// and reported by [`Self::unreadable_profiles`], so one bad row does not hide the rest.
     pub fn list_profiles(&self) -> Result<Vec<ProfileRecord>, StoreError> {
+        Ok(self.scan_profiles()?.0)
+    }
+
+    /// IDs of the stored boards that [`Self::list_profiles`] has to leave out.
+    pub fn unreadable_profiles(&self) -> Result<Vec<String>, StoreError> {
+        Ok(self.scan_profiles()?.1)
+    }
+
+    fn scan_profiles(&self) -> Result<(Vec<ProfileRecord>, Vec<String>), StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT profile_json, golden_front_blob, golden_back_blob, created_at, updated_at
+            "SELECT profile_json, golden_front_blob, golden_back_blob, created_at, updated_at,
+                    id, rowid
              FROM profiles ORDER BY updated_at DESC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })?;
+        let mut rows = stmt.query([])?;
         let mut out = Vec::new();
-        for r in rows {
-            let (json, gf, gb, created_at, updated_at) = r?;
-            let profile: BoardProfile = serde_json::from_str(&json)?;
-            out.push(ProfileRecord {
-                profile,
-                golden_front_file: gf,
-                golden_back_file: gb,
-                created_at,
-                updated_at,
-            });
+        let mut unreadable = Vec::new();
+        while let Some(row) = rows.next()? {
+            match profile_from_row(row) {
+                Ok(rec) => out.push(rec),
+                Err(_) => unreadable.push(row_label(row, 5, 6)?),
+            }
         }
-        Ok(out)
+        Ok((out, unreadable))
     }
 
     pub fn get_profile(&self, id: &str) -> Result<ProfileRecord, StoreError> {
-        let row = self
-            .conn
-            .query_row(
-                "SELECT profile_json, golden_front_blob, golden_back_blob, created_at, updated_at
-                 FROM profiles WHERE id = ?1",
-                params![id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let (json, gf, gb, created_at, updated_at) =
-            row.ok_or_else(|| StoreError::NotFound(format!("profile {id}")))?;
-        Ok(ProfileRecord {
-            profile: serde_json::from_str(&json)?,
-            golden_front_file: gf,
-            golden_back_file: gb,
-            created_at,
-            updated_at,
-        })
+        let mut stmt = self.conn.prepare(
+            "SELECT profile_json, golden_front_blob, golden_back_blob, created_at, updated_at
+             FROM profiles WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query(params![id])?;
+        let row = rows
+            .next()?
+            .ok_or_else(|| StoreError::NotFound(format!("profile {id}")))?;
+        profile_from_row(row)
     }
 
     pub fn upsert_profile(&self, profile: &BoardProfile) -> Result<ProfileRecord, StoreError> {
@@ -238,35 +221,32 @@ impl Store {
         self.get_profile(&profile.id)
     }
 
+    /// Deletes a board, its references and its history. The stored settings are not decoded,
+    /// so a board that cannot be read can still be removed.
     pub fn delete_profile(&self, id: &str) -> Result<(), StoreError> {
-        let rec = self.get_profile(id)?;
-        let mut blobs_to_remove: Vec<String> = Vec::new();
-        if let Some(b) = rec.golden_front_file {
-            blobs_to_remove.push(b);
-        }
-        if let Some(b) = rec.golden_back_file {
-            blobs_to_remove.push(b);
-        }
+        let tx = self.begin()?;
+        let mut blobs_to_remove: Vec<String> = tx
+            .query_row(
+                "SELECT golden_front_blob, golden_back_blob FROM profiles WHERE id = ?1",
+                params![id],
+                |row| Ok([row.get(0).ok().flatten(), row.get(1).ok().flatten()]),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("profile {id}")))?
+            .into_iter()
+            .flatten()
+            .collect();
         {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT uut_blob FROM inspections WHERE profile_id = ?1")?;
+            let mut stmt = tx.prepare("SELECT uut_blob FROM inspections WHERE profile_id = ?1")?;
             let rows = stmt.query_map(params![id], |row| row.get::<_, String>(0))?;
             for b in rows.flatten() {
                 blobs_to_remove.push(b);
             }
         }
-
-        let affected = self
-            .conn
-            .execute("DELETE FROM profiles WHERE id = ?1", params![id])?;
-        if affected == 0 {
-            return Err(StoreError::NotFound(format!("profile {id}")));
-        }
+        tx.execute("DELETE FROM profiles WHERE id = ?1", params![id])?;
+        tx.commit()?;
         for b in blobs_to_remove {
-            if let Ok(p) = self.blob_path(&b) {
-                let _ = std::fs::remove_file(p);
-            }
+            self.remove_blob(&b);
         }
         Ok(())
     }
@@ -287,23 +267,8 @@ impl Store {
             format!("{profile_id}_{side:?}.jpg"),
             rec.profile.emissivity_override,
         )?;
-        let safe_id: String = profile_id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let safe_id = if safe_id.is_empty() {
-            "profile".to_string()
-        } else {
-            safe_id
-        };
-        let blob_name = format!("golden_{}_{}.jpg", safe_id, Uuid::new_v4());
-        std::fs::write(self.blobs_dir.join(&blob_name), rjpeg_bytes)?;
+        let blob_name = golden_blob_name(profile_id);
+        self.write_blob(&blob_name, rjpeg_bytes)?;
         let now = now_iso();
         let sql = match side {
             BoardSide::Front => {
@@ -313,11 +278,19 @@ impl Store {
                 "UPDATE profiles SET golden_back_blob = ?2, updated_at = ?3 WHERE id = ?1"
             }
         };
-        self.conn.execute(sql, params![profile_id, blob_name, now])?;
-        if let Some(old) = old_blob
-            && let Ok(p) = self.blob_path(&old)
-        {
-            let _ = std::fs::remove_file(p);
+        match self.conn.execute(sql, params![profile_id, blob_name, now]) {
+            Ok(0) => {
+                self.remove_blob(&blob_name);
+                return Err(StoreError::NotFound(format!("profile {profile_id}")));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                self.remove_blob(&blob_name);
+                return Err(e.into());
+            }
+        }
+        if let Some(old) = old_blob {
+            self.remove_blob(&old);
         }
         Ok((self.get_profile(profile_id)?, frame))
     }
@@ -349,15 +322,18 @@ impl Store {
         let id = Uuid::new_v4().to_string();
         let now = now_iso();
         let blob_name = format!("uut_{id}.jpg");
-        std::fs::write(self.blobs_dir.join(&blob_name), uut_bytes)?;
         let side_s = serde_json::to_string(&side)?;
         let mode_s = serde_json::to_string(&mode)?;
         let rep_s = serde_json::to_string(report)?;
-        self.conn.execute(
+        self.write_blob(&blob_name, uut_bytes)?;
+        if let Err(e) = self.conn.execute(
             "INSERT INTO inspections (id, profile_id, side, mode, uut_blob, report_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![id, profile_id, side_s, mode_s, blob_name, rep_s, now],
-        )?;
+        ) {
+            self.remove_blob(&blob_name);
+            return Err(e.into());
+        }
         Ok(InspectionRecord {
             id,
             profile_id: profile_id.to_string(),
@@ -369,64 +345,70 @@ impl Store {
         })
     }
 
+    /// The newest `limit` records that can be read. Rows that cannot be decoded are left in
+    /// place and reported by [`Self::unreadable_inspections`].
     pub fn list_inspections(
         &self,
         profile_id: &str,
         limit: usize,
     ) -> Result<Vec<InspectionRecord>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, profile_id, side, mode, uut_blob, report_json, created_at
-             FROM inspections WHERE profile_id = ?1 ORDER BY created_at DESC LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![profile_id, limit as i64], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            let (id, pid, side_s, mode_s, uut_file, rep_s, created_at) = r?;
-            out.push(InspectionRecord {
-                id,
-                profile_id: pid,
-                side: serde_json::from_str(&side_s)?,
-                mode: serde_json::from_str(&mode_s)?,
-                uut_file,
-                report: serde_json::from_str(&rep_s)?,
-                created_at,
-            });
-        }
-        Ok(out)
+        Ok(self.scan_inspections(profile_id, limit)?.0)
     }
 
-    fn clear_golden_blob(&self, profile_id: &str, side: BoardSide) -> Result<(), StoreError> {
-        let rec = self.get_profile(profile_id)?;
-        let old_blob = match side {
-            BoardSide::Front => rec.golden_front_file,
-            BoardSide::Back => rec.golden_back_file,
-        };
-        let now = now_iso();
-        let sql = match side {
-            BoardSide::Front => {
-                "UPDATE profiles SET golden_front_blob = NULL, updated_at = ?2 WHERE id = ?1"
+    /// IDs of all of a board's history rows that cannot be read.
+    pub fn unreadable_inspections(&self, profile_id: &str) -> Result<Vec<String>, StoreError> {
+        Ok(self.scan_inspections(profile_id, usize::MAX)?.1)
+    }
+
+    fn scan_inspections(
+        &self,
+        profile_id: &str,
+        limit: usize,
+    ) -> Result<(Vec<InspectionRecord>, Vec<String>), StoreError> {
+        // `rowid` orders captures saved within the same second.
+        let mut stmt = self.conn.prepare(
+            "SELECT id, profile_id, side, mode, uut_blob, report_json, created_at, rowid
+             FROM inspections WHERE profile_id = ?1 ORDER BY created_at DESC, rowid DESC",
+        )?;
+        let mut rows = stmt.query(params![profile_id])?;
+        let mut out = Vec::new();
+        let mut unreadable = Vec::new();
+        // The limit counts readable rows, so it cannot be applied in SQL.
+        while out.len() < limit {
+            let Some(row) = rows.next()? else { break };
+            match inspection_from_row(row) {
+                Ok(rec) => out.push(rec),
+                Err(_) => unreadable.push(row_label(row, 0, 7)?),
             }
-            BoardSide::Back => {
-                "UPDATE profiles SET golden_back_blob = NULL, updated_at = ?2 WHERE id = ?1"
-            }
-        };
-        self.conn.execute(sql, params![profile_id, now])?;
-        if let Some(old) = old_blob
-            && let Ok(p) = self.blob_path(&old)
-        {
-            let _ = std::fs::remove_file(p);
+        }
+        Ok((out, unreadable))
+    }
+
+    /// Deletes one history record and its capture.
+    pub fn delete_inspection(&self, id: &str) -> Result<(), StoreError> {
+        let tx = self.begin()?;
+        let blob = delete_inspection_row(&tx, id)?;
+        tx.commit()?;
+        if let Some(blob) = blob {
+            self.remove_blob(&blob);
         }
         Ok(())
+    }
+
+    /// Keeps a board's newest `keep` readable records and deletes the older ones with their
+    /// captures, returning how many went. Unreadable rows are neither counted nor deleted.
+    pub fn prune_inspections(&self, profile_id: &str, keep: usize) -> Result<usize, StoreError> {
+        let tx = self.begin()?;
+        let old = self.list_inspections(profile_id, usize::MAX)?;
+        let mut blobs = Vec::new();
+        for rec in old.iter().skip(keep) {
+            blobs.extend(delete_inspection_row(&tx, &rec.id)?);
+        }
+        tx.commit()?;
+        for b in &blobs {
+            self.remove_blob(b);
+        }
+        Ok(blobs.len())
     }
 
     pub fn export_profile_bundle(
@@ -487,18 +469,133 @@ impl Store {
     /// Reads and fully validates a bundle (settings and references) without storing it.
     pub fn preview_profile_bundle(
         &self,
-        _bundle_path: impl AsRef<Path>,
+        bundle_path: impl AsRef<Path>,
     ) -> Result<BundlePreview, StoreError> {
-        Err(StoreError::Validation("not implemented".into()))
+        let bundle = read_bundle(bundle_path.as_ref())?;
+        Ok(BundlePreview {
+            existing: self.existing_for_preview(&bundle.profile.id)?,
+            has_front: bundle.front.is_some(),
+            has_back: bundle.back.is_some(),
+            profile: bundle.profile,
+        })
+    }
+
+    /// The stored board under `id`, even if its settings can no longer be decoded: reporting
+    /// it as absent would let an import replace it without asking.
+    fn existing_for_preview(&self, id: &str) -> Result<Option<ProfileRecord>, StoreError> {
+        match self.get_profile(id) {
+            Ok(rec) => Ok(Some(rec)),
+            Err(StoreError::NotFound(_)) => Ok(None),
+            Err(_) => Ok(self
+                .conn
+                .query_row(
+                    "SELECT name, revision FROM profiles WHERE id = ?1",
+                    params![id],
+                    |row| {
+                        Ok(ProfileRecord {
+                            profile: BoardProfile {
+                                id: id.to_string(),
+                                name: row.get(0).unwrap_or_default(),
+                                revision: row.get(1).unwrap_or_default(),
+                                ..BoardProfile::default()
+                            },
+                            golden_front_file: None,
+                            golden_back_file: None,
+                            created_at: String::new(),
+                            updated_at: String::new(),
+                        })
+                    },
+                )
+                .optional()?),
+        }
     }
 
     /// Imports a bundle; `policy` decides what happens when the board already exists.
+    /// On any failure the database and the stored references stay as they were.
     pub fn import_profile_bundle_with(
         &self,
         bundle_path: impl AsRef<Path>,
-        _policy: ImportPolicy,
+        policy: ImportPolicy,
     ) -> Result<ProfileRecord, StoreError> {
-        self.import_profile_bundle(bundle_path)
+        let mut bundle = read_bundle(bundle_path.as_ref())?;
+        let mut written = Vec::new();
+        match self.store_bundle(&mut bundle, policy, &mut written) {
+            Ok(replaced) => {
+                for b in replaced {
+                    self.remove_blob(&b);
+                }
+                self.get_profile(&bundle.profile.id)
+            }
+            Err(e) => {
+                for b in written {
+                    self.remove_blob(&b);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Stores a validated bundle in one transaction. Blobs it creates are pushed to `written`
+    /// for the caller to remove on failure; the returned ones are safe to remove.
+    fn store_bundle(
+        &self,
+        bundle: &mut Bundle,
+        policy: ImportPolicy,
+        written: &mut Vec<String>,
+    ) -> Result<Vec<String>, StoreError> {
+        let tx = self.begin()?;
+        if policy == ImportPolicy::Copy {
+            bundle.profile.id = format!("board-{}", Uuid::new_v4());
+            bundle.profile.name = free_name(&tx, &bundle.profile.name)?;
+        }
+        let id = &bundle.profile.id;
+        let existing: Option<[Option<String>; 2]> = tx
+            .query_row(
+                "SELECT golden_front_blob, golden_back_blob FROM profiles WHERE id = ?1",
+                params![id],
+                |row| Ok([row.get(0).ok().flatten(), row.get(1).ok().flatten()]),
+            )
+            .optional()?;
+        if existing.is_some() && policy == ImportPolicy::CreateOnly {
+            return Err(StoreError::Validation(format!(
+                "a board with ID {id} already exists"
+            )));
+        }
+
+        let mut blobs = [None, None];
+        for (slot, bytes) in blobs.iter_mut().zip([&bundle.front, &bundle.back]) {
+            if let Some(bytes) = bytes {
+                let name = golden_blob_name(id);
+                self.write_blob(&name, bytes)?;
+                written.push(name.clone());
+                *slot = Some(name);
+            }
+        }
+        let [front, back] = blobs;
+
+        // An UPDATE, not INSERT OR REPLACE, which would cascade away the board's history.
+        let sql = if existing.is_some() {
+            "UPDATE profiles SET name = ?2, revision = ?3, profile_json = ?4,
+               golden_front_blob = ?5, golden_back_blob = ?6, updated_at = ?7 WHERE id = ?1"
+        } else {
+            "INSERT INTO profiles (id, name, revision, profile_json, golden_front_blob,
+               golden_back_blob, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)"
+        };
+        tx.execute(
+            sql,
+            params![
+                id,
+                bundle.profile.name,
+                bundle.profile.revision,
+                serde_json::to_string(&bundle.profile)?,
+                front,
+                back,
+                now_iso()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(existing.into_iter().flatten().flatten().collect())
     }
 
     /// [`Self::import_profile_bundle_with`] with [`ImportPolicy::Replace`].
@@ -506,56 +603,184 @@ impl Store {
         &self,
         bundle_path: impl AsRef<Path>,
     ) -> Result<ProfileRecord, StoreError> {
-        let path = bundle_path.as_ref();
-        let meta = std::fs::metadata(path)?;
-        if !meta.is_file() {
-            return Err(StoreError::Validation("bundle path is not a regular file".into()));
-        }
-        if meta.len() > MAX_BUNDLE_BYTES {
-            return Err(StoreError::Validation("profile bundle exceeds 64 MiB limit".into()));
-        }
-        let file = std::fs::File::open(path)?;
-        let mut raw = Vec::new();
-        file.take(MAX_BUNDLE_BYTES + 1).read_to_end(&mut raw)?;
-        if raw.len() as u64 > MAX_BUNDLE_BYTES {
-            return Err(StoreError::Validation("profile bundle exceeds 64 MiB limit".into()));
-        }
-        let text = String::from_utf8(raw)
-            .map_err(|_| StoreError::Validation("profile bundle is not valid UTF-8".into()))?;
-        let bundle: ProfileBundle = serde_json::from_str(&text)?;
-        if bundle.version != 1 {
-            return Err(StoreError::Validation(format!(
-                "unsupported profile bundle version {}",
-                bundle.version
-            )));
-        }
-        self.upsert_profile(&bundle.profile)?;
-        if let Some(ref b64) = bundle.golden_front_b64 {
-            if b64.len() > (MAX_CAPTURE_BYTES as usize) * 2 {
-                return Err(StoreError::Validation("front reference exceeds size limit".into()));
-            }
-            let bytes = B64.decode(b64)?;
-            if bytes.len() as u64 > MAX_CAPTURE_BYTES {
-                return Err(StoreError::Validation("front reference exceeds size limit".into()));
-            }
-            self.set_golden_rjpeg(&bundle.profile.id, BoardSide::Front, &bytes)?;
-        } else {
-            self.clear_golden_blob(&bundle.profile.id, BoardSide::Front)?;
-        }
-        if let Some(ref b64) = bundle.golden_back_b64 {
-            if b64.len() > (MAX_CAPTURE_BYTES as usize) * 2 {
-                return Err(StoreError::Validation("back reference exceeds size limit".into()));
-            }
-            let bytes = B64.decode(b64)?;
-            if bytes.len() as u64 > MAX_CAPTURE_BYTES {
-                return Err(StoreError::Validation("back reference exceeds size limit".into()));
-            }
-            self.set_golden_rjpeg(&bundle.profile.id, BoardSide::Back, &bytes)?;
-        } else {
-            self.clear_golden_blob(&bundle.profile.id, BoardSide::Back)?;
-        }
-        self.get_profile(&bundle.profile.id)
+        self.import_profile_bundle_with(bundle_path, ImportPolicy::Replace)
     }
+
+    /// Takes the write lock up front so that what is read stays true until commit.
+    fn begin(&self) -> Result<Transaction<'_>, StoreError> {
+        Ok(Transaction::new_unchecked(
+            &self.conn,
+            TransactionBehavior::Immediate,
+        )?)
+    }
+
+    /// Writes a blob so that it is on disk, complete, before any row refers to it.
+    fn write_blob(&self, blob_name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        let target = self.blob_path(blob_name)?;
+        let tmp = self.blob_path(&format!("{blob_name}.tmp"))?;
+        let result = std::fs::File::create(&tmp)
+            .and_then(|mut file| {
+                file.write_all(bytes)?;
+                file.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&tmp, &target));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Ok(result?)
+    }
+
+    /// Best effort: a blob that cannot be removed only wastes space.
+    fn remove_blob(&self, blob_name: &str) {
+        if let Ok(p) = self.blob_path(blob_name) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// A bundle that has passed every check.
+struct Bundle {
+    profile: BoardProfile,
+    front: Option<Vec<u8>>,
+    back: Option<Vec<u8>>,
+}
+
+fn read_bundle(path: &Path) -> Result<Bundle, StoreError> {
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(StoreError::Validation("bundle path is not a regular file".into()));
+    }
+    if meta.len() > MAX_BUNDLE_BYTES {
+        return Err(StoreError::Validation("profile bundle exceeds 64 MiB limit".into()));
+    }
+    let file = std::fs::File::open(path)?;
+    let mut raw = Vec::new();
+    file.take(MAX_BUNDLE_BYTES + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_BUNDLE_BYTES {
+        return Err(StoreError::Validation("profile bundle exceeds 64 MiB limit".into()));
+    }
+    let text = String::from_utf8(raw)
+        .map_err(|_| StoreError::Validation("profile bundle is not valid UTF-8".into()))?;
+    let bundle: ProfileBundle = serde_json::from_str(&text)?;
+    if bundle.version != 1 {
+        return Err(StoreError::Validation(format!(
+            "unsupported profile bundle version {}",
+            bundle.version
+        )));
+    }
+    let profile = bundle.profile;
+    profile.validate()?;
+    let front = read_reference(bundle.golden_front_b64, "front", &profile)?;
+    let back = read_reference(bundle.golden_back_b64, "back", &profile)?;
+    Ok(Bundle {
+        profile,
+        front,
+        back,
+    })
+}
+
+fn read_reference(
+    b64: Option<String>,
+    side: &str,
+    profile: &BoardProfile,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    let Some(b64) = b64 else { return Ok(None) };
+    let too_big = || StoreError::Validation(format!("{side} reference exceeds size limit"));
+    if b64.len() > (MAX_CAPTURE_BYTES as usize) * 2 {
+        return Err(too_big());
+    }
+    let bytes = B64.decode(b64)?;
+    if bytes.len() as u64 > MAX_CAPTURE_BYTES {
+        return Err(too_big());
+    }
+    decode_flir_rjpeg_bytes(&bytes, format!("{side}.jpg"), profile.emissivity_override)
+        .map_err(|e| StoreError::Validation(format!("{side} reference cannot be read: {e}")))?;
+    Ok(Some(bytes))
+}
+
+/// `name`, or `name (2)`, `name (3)`… when boards of that name already exist.
+fn free_name(conn: &Connection, name: &str) -> Result<String, StoreError> {
+    let mut candidate = name.to_string();
+    let mut n = 1u32;
+    while conn
+        .query_row(
+            "SELECT 1 FROM profiles WHERE name = ?1",
+            params![candidate],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some()
+    {
+        n += 1;
+        let suffix = format!(" ({n})");
+        // The profile name limit is counted in characters.
+        let base: String = name.chars().take(200 - suffix.len()).collect();
+        candidate = base + &suffix;
+    }
+    Ok(candidate)
+}
+
+fn golden_blob_name(profile_id: &str) -> String {
+    let safe_id: String = profile_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_id = if safe_id.is_empty() {
+        "profile".to_string()
+    } else {
+        safe_id
+    };
+    format!("golden_{}_{}.jpg", safe_id, Uuid::new_v4())
+}
+
+fn profile_from_row(row: &Row<'_>) -> Result<ProfileRecord, StoreError> {
+    Ok(ProfileRecord {
+        profile: serde_json::from_str(&row.get::<_, String>(0)?)?,
+        golden_front_file: row.get(1)?,
+        golden_back_file: row.get(2)?,
+        created_at: row.get(3)?,
+        updated_at: row.get(4)?,
+    })
+}
+
+fn inspection_from_row(row: &Row<'_>) -> Result<InspectionRecord, StoreError> {
+    Ok(InspectionRecord {
+        id: row.get(0)?,
+        profile_id: row.get(1)?,
+        side: serde_json::from_str(&row.get::<_, String>(2)?)?,
+        mode: serde_json::from_str(&row.get::<_, String>(3)?)?,
+        uut_file: row.get(4)?,
+        report: serde_json::from_str(&row.get::<_, String>(5)?)?,
+        created_at: row.get(6)?,
+    })
+}
+
+/// Names a row that could not be decoded, by its ID if at least that can be read.
+fn row_label(row: &Row<'_>, id_col: usize, rowid_col: usize) -> Result<String, StoreError> {
+    match row.get::<_, String>(id_col) {
+        Ok(id) => Ok(id),
+        Err(_) => Ok(format!("row {}", row.get::<_, i64>(rowid_col)?)),
+    }
+}
+
+/// Deletes a history row and returns the name of its capture blob.
+fn delete_inspection_row(conn: &Connection, id: &str) -> Result<Option<String>, StoreError> {
+    let blob = conn
+        .query_row(
+            "SELECT uut_blob FROM inspections WHERE id = ?1",
+            params![id],
+            |row| Ok(row.get(0).ok()),
+        )
+        .optional()?
+        .ok_or_else(|| StoreError::NotFound(format!("inspection {id}")))?;
+    conn.execute("DELETE FROM inspections WHERE id = ?1", params![id])?;
+    Ok(blob)
 }
 
 fn now_iso() -> String {
