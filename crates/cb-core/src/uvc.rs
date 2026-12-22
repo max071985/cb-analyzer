@@ -1,5 +1,5 @@
 use crate::error::CoreError;
-use crate::flir::{MAX_CAPTURE_BYTES, ThermalFrame};
+use crate::flir::{MAX_CAPTURE_BYTES, ThermalFrame, detect_fff_table, thermal_dims_within_limit};
 use crate::profile::AlignmentMode;
 use image::{ImageReader, Limits};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,14 @@ const PLANCK_B: f32 = 1427.5;
 const PLANCK_F: f32 = 1.0;
 const PLANCK_O: i32 = -1307;
 const PLANCK_R2: f32 = 0.012258549;
+// The constants above top out at 188.7 °C in 16 bits. Hotter scales use a quarter of R1, which
+// reaches about 505 °C; decoders read R1 from the file, so no other change is needed.
+const PLANCK_R1_WIDE: f32 = PLANCK_R1 / 4.0;
+const DEFAULT_RANGE_MAX_C: f32 = 188.0;
+// Private FFF record holding the locked scale. Unknown record types are skipped by decoders.
+const SCALE_RECORD_TYPE: u16 = 0x7CB1;
+const SCALE_RECORD_MAGIC: &[u8; 8] = b"CBSCALE1";
+const SCALE_RECORD_LEN: usize = 16;
 const DEFAULT_EMISSIVITY: f32 = 1.0;
 const DEFAULT_REFLECTED_TEMP_K: f32 = 293.15;
 const DEFAULT_ATMOSPHERIC_TEMP_K: f32 = 293.15;
@@ -29,8 +37,34 @@ pub struct CalibratedScale {
 
 /// The scale stored in a calibrated video `.fff`, or `None` for other files and for captures
 /// made before the scale was stored.
-pub fn read_calibrated_scale(_fff_bytes: &[u8]) -> Option<CalibratedScale> {
-    None
+///
+/// Clipping: a full-white pixel (luma 255) decodes to `max_c` within 0.01 °C. The capture also
+/// counts near-white pixels (luma >= 254) as clipped, so to match that count treat
+/// `t >= max_c - (max_c - min_c) / 255.0 - 0.01` as at the top of the scale. A thermal pixel only
+/// partly covered by white video pixels averages lower and cannot be told apart.
+pub fn read_calibrated_scale(fff_bytes: &[u8]) -> Option<CalibratedScale> {
+    let (idx_off, idx_cnt, be) = detect_fff_table(fff_bytes)?;
+    let u32_at = |off: usize| -> Option<usize> {
+        let b: [u8; 4] = fff_bytes.get(off..off.checked_add(4)?)?.try_into().ok()?;
+        Some(if be { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) } as usize)
+    };
+    (0..idx_cnt).find_map(|i| {
+        let entry = idx_off + i * 32;
+        let b = [fff_bytes[entry], fff_bytes[entry + 1]];
+        let rtype = if be { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) };
+        if rtype != SCALE_RECORD_TYPE || u32_at(entry + 16)? != SCALE_RECORD_LEN {
+            return None;
+        }
+        let off = u32_at(entry + 12)?;
+        let rec = fff_bytes.get(off..off.checked_add(SCALE_RECORD_LEN)?)?;
+        if &rec[..8] != SCALE_RECORD_MAGIC {
+            return None;
+        }
+        let min_c = f32::from_le_bytes(rec[8..12].try_into().ok()?);
+        let max_c = f32::from_le_bytes(rec[12..16].try_into().ok()?);
+        (min_c >= -40.0 && max_c <= 500.0 && min_c < max_c)
+            .then_some(CalibratedScale { min_c, max_c })
+    })
 }
 
 /// True for captures made by calibrated video capture: thermal only, no visible-light photo.
@@ -84,14 +118,16 @@ pub struct UvcCaptureOutput {
     pub frames_averaged: usize,
     pub clipped_low_pct: f32,
     pub clipped_high_pct: f32,
+    /// Thermal pixels at the top of the scale.
+    pub clipped_high_px: usize,
 }
 
-fn celsius_to_raw_u16(temp_c: f32) -> u16 {
+fn celsius_to_raw_u16(temp_c: f32, planck_r1: f32) -> u16 {
     if !temp_c.is_finite() {
         return 0;
     }
     let temp_k = (temp_c as f64 + 273.15).clamp(50.0, 2000.0);
-    let r1 = PLANCK_R1 as f64;
+    let r1 = planck_r1 as f64;
     let r2 = PLANCK_R2 as f64;
     let b = PLANCK_B as f64;
     let f = PLANCK_F as f64;
@@ -116,7 +152,17 @@ pub fn encode_calibrated_fff_bytes(
     height: usize,
     camera_model: &str,
 ) -> Result<Vec<u8>, CoreError> {
-    if width == 0 || height == 0 || width > MAX_UVC_DIM as usize || height > MAX_UVC_DIM as usize {
+    encode_fff(temp_c, width, height, camera_model, None)
+}
+
+fn encode_fff(
+    temp_c: &[f32],
+    width: usize,
+    height: usize,
+    camera_model: &str,
+    scale: Option<CalibratedScale>,
+) -> Result<Vec<u8>, CoreError> {
+    if width == 0 || height == 0 || !thermal_dims_within_limit(width, height) {
         return Err(CoreError::InvalidFff(format!(
             "invalid thermal dimensions {width}x{height}"
         )));
@@ -136,10 +182,22 @@ pub fn encode_calibrated_fff_bytes(
     let raw_rec_len = 32 + count * 2;
     let cam_rec_len = 784usize;
     let idx_off = 64usize;
-    let idx_cnt = 2usize;
-    let raw_off = idx_off + idx_cnt * 32; // 128
+    let idx_cnt = if scale.is_some() { 3usize } else { 2 };
+    let raw_off = idx_off + idx_cnt * 32;
     let cam_off = raw_off + raw_rec_len;
-    let total_len = cam_off + cam_rec_len;
+    let scale_off = cam_off + cam_rec_len;
+    let total_len = scale_off + if scale.is_some() { SCALE_RECORD_LEN } else { 0 };
+    let hottest = temp_c
+        .iter()
+        .copied()
+        .filter(|t| t.is_finite())
+        .chain(scale.map(|s| s.max_c))
+        .fold(f32::NEG_INFINITY, f32::max);
+    let planck_r1 = if hottest > DEFAULT_RANGE_MAX_C {
+        PLANCK_R1_WIDE
+    } else {
+        PLANCK_R1
+    };
 
     let mut buf = vec![0u8; total_len];
 
@@ -160,13 +218,23 @@ pub fn encode_calibrated_fff_bytes(
     buf[e1 + 12..e1 + 16].copy_from_slice(&(cam_off as u32).to_le_bytes());
     buf[e1 + 16..e1 + 20].copy_from_slice(&(cam_rec_len as u32).to_le_bytes());
 
+    if let Some(s) = scale {
+        let e2 = idx_off + 64;
+        buf[e2..e2 + 2].copy_from_slice(&SCALE_RECORD_TYPE.to_le_bytes());
+        buf[e2 + 12..e2 + 16].copy_from_slice(&(scale_off as u32).to_le_bytes());
+        buf[e2 + 16..e2 + 20].copy_from_slice(&(SCALE_RECORD_LEN as u32).to_le_bytes());
+        buf[scale_off..scale_off + 8].copy_from_slice(SCALE_RECORD_MAGIC);
+        buf[scale_off + 8..scale_off + 12].copy_from_slice(&s.min_c.to_le_bytes());
+        buf[scale_off + 12..scale_off + 16].copy_from_slice(&s.max_c.to_le_bytes());
+    }
+
     // Record 0x01: 32-byte LE header + raw u16 matrix
     buf[raw_off..raw_off + 2].copy_from_slice(&[0x02, 0x00]); // LE marker (is_be == false)
     buf[raw_off + 2..raw_off + 4].copy_from_slice(&(width as u16).to_le_bytes());
     buf[raw_off + 4..raw_off + 6].copy_from_slice(&(height as u16).to_le_bytes());
     let mut dst = raw_off + 32;
     for &t in temp_c {
-        let raw = celsius_to_raw_u16(t).to_le_bytes();
+        let raw = celsius_to_raw_u16(t, planck_r1).to_le_bytes();
         buf[dst..dst + 2].copy_from_slice(&raw);
         dst += 2;
     }
@@ -177,7 +245,7 @@ pub fn encode_calibrated_fff_bytes(
     buf[cam_off + 36..cam_off + 40].copy_from_slice(&DEFAULT_DISTANCE_M.to_le_bytes());
     buf[cam_off + 40..cam_off + 44].copy_from_slice(&DEFAULT_REFLECTED_TEMP_K.to_le_bytes());
     buf[cam_off + 44..cam_off + 48].copy_from_slice(&DEFAULT_ATMOSPHERIC_TEMP_K.to_le_bytes());
-    buf[cam_off + 88..cam_off + 92].copy_from_slice(&PLANCK_R1.to_le_bytes());
+    buf[cam_off + 88..cam_off + 92].copy_from_slice(&planck_r1.to_le_bytes());
     buf[cam_off + 92..cam_off + 96].copy_from_slice(&PLANCK_B.to_le_bytes());
     buf[cam_off + 96..cam_off + 100].copy_from_slice(&PLANCK_F.to_le_bytes());
 
@@ -232,8 +300,7 @@ pub fn build_calibrated_uvc_fff(
     }
     if cfg.target_width == 0
         || cfg.target_height == 0
-        || cfg.target_width > MAX_UVC_DIM as usize
-        || cfg.target_height > MAX_UVC_DIM as usize
+        || !thermal_dims_within_limit(cfg.target_width, cfg.target_height)
     {
         return Err(CoreError::InvalidFff("invalid target thermal dimensions".into()));
     }
@@ -262,34 +329,35 @@ pub fn build_calibrated_uvc_fff(
             src_w = w;
             src_h = h;
             luma_sum.resize(w * h, 0.0);
-
-            // Validate grayscale/White-Hot palette on interior pixels (excluding HUD margins)
-            let x0 = (w as f32 * 0.18) as usize;
-            let x1 = (w as f32 * 0.78) as usize;
-            let y0 = (h as f32 * 0.15) as usize;
-            let y1 = (h as f32 * 0.82) as usize;
-            let mut checked = 0usize;
-            let mut colored = 0usize;
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let p = rgb.get_pixel(x as u32, y as u32).0;
-                    let max_c = p[0].max(p[1]).max(p[2]);
-                    let min_c = p[0].min(p[1]).min(p[2]);
-                    checked += 1;
-                    if max_c - min_c > 22 {
-                        colored += 1;
-                    }
-                }
-            }
-            if checked > 0 && (colored as f64 / checked as f64) > 0.12 {
-                return Err(CoreError::InvalidFff(
-                    "Camera video is colorized (palette, MSX, or colored spots active). On your FLIR C5, set Image Mode → Thermal only, Palette → Gray (White Hot), and Measurements → Off before taking a calibrated UVC capture."
-                        .into(),
-                ));
-            }
         } else if w != src_w || h != src_h {
             return Err(CoreError::InvalidFff(
                 "UVC burst frames have inconsistent dimensions".into(),
+            ));
+        }
+
+        // Validate grayscale/White-Hot palette on interior pixels (excluding HUD margins). Every
+        // frame is checked: the palette or spots can change during a burst.
+        let x0 = (w as f32 * 0.18) as usize;
+        let x1 = (w as f32 * 0.78) as usize;
+        let y0 = (h as f32 * 0.15) as usize;
+        let y1 = (h as f32 * 0.82) as usize;
+        let mut checked = 0usize;
+        let mut colored = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = rgb.get_pixel(x as u32, y as u32).0;
+                let max_c = p[0].max(p[1]).max(p[2]);
+                let min_c = p[0].min(p[1]).min(p[2]);
+                checked += 1;
+                if max_c - min_c > 22 {
+                    colored += 1;
+                }
+            }
+        }
+        if checked > 0 && (colored as f64 / checked as f64) > 0.12 {
+            return Err(CoreError::InvalidFff(
+                "Camera video is colorized (palette, MSX, or colored spots active). On your FLIR C5, set Image Mode → Thermal only, Palette → Gray (White Hot), and Measurements → Off before taking a calibrated UVC capture."
+                    .into(),
             ));
         }
 
@@ -349,8 +417,11 @@ pub fn build_calibrated_uvc_fff(
         }
     }
 
-    let fff_bytes =
-        encode_calibrated_fff_bytes(&temp_c, tw, th, UVC_CALIBRATED_CAMERA_MODEL)?;
+    let scale = CalibratedScale {
+        min_c: cfg.t_min_c,
+        max_c: cfg.t_max_c,
+    };
+    let fff_bytes = encode_fff(&temp_c, tw, th, UVC_CALIBRATED_CAMERA_MODEL, Some(scale))?;
     let denom = valid_bins.max(1) as f32;
     Ok(UvcCaptureOutput {
         fff_bytes,
@@ -359,6 +430,7 @@ pub fn build_calibrated_uvc_fff(
         frames_averaged: frames_encoded.len(),
         clipped_low_pct: (low_clipped as f32 / denom) * 100.0,
         clipped_high_pct: (high_clipped as f32 / denom) * 100.0,
+        clipped_high_px: high_clipped,
     })
 }
 
